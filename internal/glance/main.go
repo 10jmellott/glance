@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sync/atomic"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -97,6 +98,8 @@ func serveApp(configPath string) error {
 	exitChannel := make(chan struct{})
 	hadValidConfigOnStartup := false
 	var stopServer func() error
+	// set once the watcher starts, which happens after the first onChange call
+	var triggerReload atomic.Pointer[func()]
 
 	onChange := func(newContents []byte) {
 		if stopServer != nil {
@@ -123,6 +126,15 @@ func serveApp(configPath string) error {
 			}
 
 			return
+		}
+
+		app.configPath = configPath
+		app.triggerConfigReload = func() bool {
+			if trigger := triggerReload.Load(); trigger != nil {
+				(*trigger)()
+				return true
+			}
+			return false
 		}
 
 		if !hadValidConfigOnStartup {
@@ -154,8 +166,9 @@ func serveApp(configPath string) error {
 		return fmt.Errorf("parsing config: %w", err)
 	}
 
-	stopWatching, err := configFilesWatcher(configPath, configContents, configIncludes, onChange, onErr)
+	stopWatching, trigger, err := configFilesWatcher(configPath, configContents, configIncludes, onChange, onErr)
 	if err == nil {
+		triggerReload.Store(&trigger)
 		defer stopWatching()
 	} else {
 		log.Printf("Error starting file watcher, config file changes will require a manual restart. (%v)", err)
@@ -169,6 +182,7 @@ func serveApp(configPath string) error {
 		if err != nil {
 			return fmt.Errorf("creating application: %w", err)
 		}
+		app.configPath = configPath
 
 		startServer, _ := app.server()
 		if err := startServer(); err != nil {

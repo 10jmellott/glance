@@ -41,6 +41,11 @@ type config struct {
 		Users     map[string]*user `yaml:"users"`
 	} `yaml:"auth"`
 
+	Editor struct {
+		Enabled              bool `yaml:"enabled"`
+		AllowUnauthenticated bool `yaml:"allow-unauthenticated"`
+	} `yaml:"editor"`
+
 	Document struct {
 		Head template.HTML `yaml:"head"`
 	} `yaml:"document"`
@@ -72,6 +77,7 @@ type user struct {
 	Password           string `yaml:"password"`
 	PasswordHashString string `yaml:"password-hash"`
 	PasswordHash       []byte `yaml:"-"`
+	Admin              bool   `yaml:"admin"`
 }
 
 type page struct {
@@ -240,15 +246,26 @@ func formatWidgetInitError(err error, w widget) error {
 var configIncludePattern = regexp.MustCompile(`(?m)^([ \t]*)(?:-[ \t]*)?(?:!|\$)include:[ \t]*(.+)$`)
 
 func parseYAMLIncludes(mainFilePath string) ([]byte, map[string]struct{}, error) {
-	return recursiveParseYAMLIncludes(mainFilePath, nil, 0)
+	return recursiveParseYAMLIncludes(mainFilePath, nil, 0, os.ReadFile)
 }
 
-func recursiveParseYAMLIncludes(mainFilePath string, includes map[string]struct{}, depth int) ([]byte, map[string]struct{}, error) {
+// Same as parseYAMLIncludes but reads files through readFile, which allows
+// resolving includes against unsaved contents (e.g. when validating edits)
+func parseYAMLIncludesWithReader(mainFilePath string, readFile func(string) ([]byte, error)) ([]byte, map[string]struct{}, error) {
+	return recursiveParseYAMLIncludes(mainFilePath, nil, 0, readFile)
+}
+
+func recursiveParseYAMLIncludes(
+	mainFilePath string,
+	includes map[string]struct{},
+	depth int,
+	readFile func(string) ([]byte, error),
+) ([]byte, map[string]struct{}, error) {
 	if depth > CONFIG_INCLUDE_RECURSION_DEPTH_LIMIT {
 		return nil, nil, fmt.Errorf("recursion depth limit of %d reached", CONFIG_INCLUDE_RECURSION_DEPTH_LIMIT)
 	}
 
-	mainFileContents, err := os.ReadFile(mainFilePath)
+	mainFileContents, err := readFile(mainFilePath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading %s: %w", mainFilePath, err)
 	}
@@ -286,7 +303,7 @@ func recursiveParseYAMLIncludes(mainFilePath string, includes map[string]struct{
 
 		includes[includeFilePath] = struct{}{}
 
-		fileContents, includes, err = recursiveParseYAMLIncludes(includeFilePath, includes, depth+1)
+		fileContents, includes, err = recursiveParseYAMLIncludes(includeFilePath, includes, depth+1, readFile)
 		if err != nil {
 			includesLastErr = err
 			return nil
@@ -308,10 +325,10 @@ func configFilesWatcher(
 	lastIncludes map[string]struct{},
 	onChange func(newContents []byte),
 	onErr func(error),
-) (func() error, error) {
+) (func() error, func(), error) {
 	mainFileAbsPath, err := filepath.Abs(mainFilePath)
 	if err != nil {
-		return nil, fmt.Errorf("getting absolute path of main file: %w", err)
+		return nil, nil, fmt.Errorf("getting absolute path of main file: %w", err)
 	}
 
 	// TODO: refactor, flaky
@@ -319,7 +336,7 @@ func configFilesWatcher(
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return nil, fmt.Errorf("creating watcher: %w", err)
+		return nil, nil, fmt.Errorf("creating watcher: %w", err)
 	}
 
 	updateWatchedFiles := func(previousWatched map[string]struct{}, newWatched map[string]struct{}) {
@@ -435,13 +452,23 @@ func configFilesWatcher(
 
 	onChange(lastContents)
 
-	return func() error {
+	stop := func() error {
 		if debounceTimer != nil {
 			debounceTimer.Stop()
 		}
 
 		return watcher.Close()
-	}, nil
+	}
+
+	// Lets callers (e.g. the editor after a save) force a check without waiting on
+	// fsnotify, which can miss events on some bind and network mounts. Goes through
+	// the same compare-before-callback path, so a later watcher event for the same
+	// change doesn't trigger a second reload.
+	trigger := func() {
+		parseAndCompareBeforeCallback()
+	}
+
+	return stop, trigger, nil
 }
 
 // TODO: Refactor, we currently validate in two different places, this being
@@ -474,6 +501,26 @@ func isConfigStateValid(config *config) error {
 			}
 		} else if len(user.Password) < 6 {
 			return fmt.Errorf("the password for %s must be at least 6 characters", username)
+		}
+	}
+
+	if config.Editor.Enabled {
+		if len(config.Auth.Users) == 0 {
+			if !config.Editor.AllowUnauthenticated {
+				return errors.New("editor is enabled without authentication, configure users with admin: true or set editor.allow-unauthenticated to true")
+			}
+		} else {
+			hasAdmin := false
+			for _, user := range config.Auth.Users {
+				if user.Admin {
+					hasAdmin = true
+					break
+				}
+			}
+
+			if !hasAdmin {
+				return errors.New("editor is enabled but no user has admin: true")
+			}
 		}
 	}
 

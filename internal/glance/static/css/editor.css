@@ -1,0 +1,107 @@
+.editor {
+    padding-block: 3rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    min-height: 100vh;
+}
+
+.editor-button {
+    background: none;
+    border: 1px solid var(--color-separator);
+    border-radius: var(--border-radius);
+    color: var(--color-text-paragraph);
+    font: inherit;
+    padding: 0.6rem 1.4rem;
+    cursor: pointer;
+    transition: border-color .2s, color .2s;
+}
+
+.editor-button:not(:disabled):hover,
+.editor-button:not(:disabled):focus-visible {
+    outline: none;
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+}
+
+.editor-button-primary:not(:disabled) {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+}
+
+.editor-button:disabled {
+    color: var(--color-text-subdue);
+    cursor: not-allowed;
+}
+
+.editor-file {
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--color-text-subdue);
+    font: inherit;
+    padding: 0.4rem 0.2rem;
+    cursor: pointer;
+}
+
+.editor-file[aria-selected="true"] {
+    color: var(--color-text-highlight);
+    border-bottom-color: var(--color-primary);
+}
+
+.editor-file[data-dirty="true"]::after {
+    content: " •";
+    color: var(--color-primary);
+}
+
+.editor-file:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
+.editor-status {
+    font-size: var(--font-size-base);
+    padding: 1rem calc(var(--widget-content-horizontal-padding) + 1px);
+    border-radius: var(--border-radius);
+    white-space: pre-wrap;
+}
+
+.editor-status:empty {
+    display: none;
+}
+
+.editor-status[data-kind="error"] {
+    color: var(--color-negative);
+    background: color-mix(in srgb, var(--color-negative) 6%, transparent);
+}
+
+.editor-status[data-kind="ok"] {
+    color: var(--color-positive);
+    background: color-mix(in srgb, var(--color-positive) 6%, transparent);
+}
+
+.editor-status[data-kind="info"] {
+    color: var(--color-text-paragraph);
+    background: var(--color-widget-background-highlight);
+}
+
+.editor-frame {
+    display: flex;
+    flex-grow: 1;
+    padding: 0;
+}
+
+.editor-textarea {
+    flex-grow: 1;
+    min-height: 60vh;
+    resize: vertical;
+    border: 0;
+    outline: none;
+    background: none;
+    color: var(--color-text-highlight);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 1.3rem;
+    line-height: 1.6;
+    tab-size: 2;
+    padding: var(--widget-content-vertical-padding) var(--widget-content-horizontal-padding);
+}
