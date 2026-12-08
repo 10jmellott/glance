@@ -21,6 +21,8 @@ Images are multi-arch: `linux/amd64` and `linux/arm64`. TrueNAS SCALE is amd64.
 
 `latest` only moves on a version tag, so a deployment that pins `latest` won't pick up every commit to `main`. Pin `main` if you want that.
 
+> **Fresh fork:** until you push a `v*` tag, only `:main` and `:sha-…` exist, and pulling `:latest` fails with `manifest unknown`. Either cut a release (see [Cutting a release](#cutting-a-release)) or use `:main` in the TrueNAS YAML.
+
 The version shown by `glance --version` and in the UI is set from the tag, or from the branch name for branch builds.
 
 ## How the package is tied to the repository

@@ -18,6 +18,7 @@ Tested against: Docker Compose locally with the same file (seed, start, healthy,
 - TrueNAS SCALE **24.10 (Electric Eel) or later**. Earlier releases used Kubernetes and don't have *Install via YAML*.
 - An apps pool configured (**Apps → Configuration → Choose Pool**).
 - The image is pullable. Either the GHCR package is public, or you added GHCR registry credentials. See [container-image.md](container-image.md#one-time-setup).
+- The tag you use exists. `:latest` is only published after the first `v*` tag. On a fresh fork, use `:main` in both services until you cut a release.
 
 ## 1. Create the config dataset
 
@@ -87,9 +88,10 @@ services:
       - "30426:8080"                                 # EDIT: host port (left side). Container port stays 8080
     volumes:
       - /mnt/tank/apps/glance:/app/config            # EDIT: same path as above
-      # OPTIONAL: Docker containers widget. Read-only socket access.
-      # The 568 user also needs to be in the socket's group, so this usually
-      # means running as root or adding group_add. Leave it off unless you need it.
+      # OPTIONAL: Docker containers widget. WARNING: ":ro" does NOT make the Docker
+      # API read-only. Anything that can reach the socket can control Docker and
+      # effectively has root on the host. Prefer a filtering socket proxy (see
+      # "Docker containers widget" below) over mounting the socket directly.
       # - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       TZ: America/New_York                           # EDIT: OPTIONAL. Any vars you reference as ${VAR} in glance.yml go here too
@@ -107,7 +109,7 @@ services:
 
 | Section | Required? | Notes |
 | --- | --- | --- |
-| `services.glance.image` | Yes | GHCR image. Pin a version tag for anything you care about. |
+| `services.glance.image` | Yes | GHCR image. Pin a version tag for anything you care about. `:latest` doesn't exist until the first `v*` tag; use `:main` before that. |
 | `services.glance.ports` | Yes | Host side is your choice. `30426` matches the catalog app. The container listens on `8080` (from `server.port` in `glance.yml`). If you change that, change the right side too. |
 | `services.glance.volumes` (config) | Yes | Must map to `/app/config`. The image's entrypoint is `glance --config /app/config/glance.yml`. |
 | `services.glance.user` | Yes for TrueNAS | Keeps files owned by `apps`. Without it the container runs as root. |
@@ -133,6 +135,10 @@ Anything that writes the file must keep it readable by 568. Editing as root over
 
 - **Tag pinned:** **Apps → glance → Edit**, change the tag in both services, then **Save**.
 - **`latest`:** **Apps → glance → Update** if offered. Otherwise *Edit → Save* without changes forces a re-pull (TrueNAS behavior varies by release, so this is unverified).
+
+## Docker containers widget
+
+The [`docker-containers`](configuration.md#docker-containers) widget needs the Docker API. Mounting `/var/run/docker.sock` gives the container full control of Docker, which is equivalent to root on the TrueNAS host, and `:ro` on the mount doesn't change that. Instead, run a socket proxy that only allows read-only container listing (for example `tecnativa/docker-socket-proxy` with `CONTAINERS=1` and everything else off). Then point Glance at it with `sock-path: tcp://<proxy-host>:2375` in the widget config. This is a suggestion and isn't covered by the tested YAML above.
 
 ## Troubleshooting
 
