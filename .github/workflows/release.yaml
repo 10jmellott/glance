@@ -10,6 +10,9 @@ on:
 
 jobs:
   release:
+    # Upstream's Docker Hub + GoReleaser release. Skipped on forks, which publish
+    # to GHCR via ghcr.yaml instead and don't have the Docker Hub secrets.
+    if: github.repository == 'glanceapp/glance'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the target Git reference
