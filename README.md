@@ -12,6 +12,8 @@
   <a href="docs/themes.md">Themes</a>
 </p>
 
+> **Fork notes (10jmellott/glance):** container images are published to `ghcr.io/10jmellott/glance`. See [Building and publishing the container image](docs/container-image.md) and [Installing on TrueNAS SCALE](docs/truenas-scale.md).
+
 <p align="center">A lightweight, highly customizable dashboard that displays<br> your feeds in a beautiful, streamlined interface</p>
 
 ![](docs/images/readme-main-image.png)
