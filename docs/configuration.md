@@ -9,6 +9,7 @@
   - [Icons](#icons)
   - [Config schema](#config-schema)
 - [Authentication](#authentication)
+- [Editor](#editor)
 - [Server](#server)
 - [Document](#document)
 - [Branding](#branding)
@@ -286,6 +287,53 @@ server:
 ```
 
 When set to `true`, Glance will use the `X-Forwarded-For` header to determine the original IP address of the request, so make sure that your reverse proxy is correctly configured to send that header.
+
+## Editor
+
+Glance can serve an in-app editor for its own config files at `/editor`. It's disabled by default:
+
+```yaml
+editor:
+  enabled: true
+
+auth:
+  secret-key: # generated using the secret:make CLI command
+  users:
+    admin:
+      password: 123456
+      admin: true
+```
+
+Only users with `admin: true` can open the editor. When the editor is enabled and users are configured, at least one of them must be an admin, so a save can't lock everyone out.
+
+> [!CAUTION]
+>
+> Anyone who can edit the config controls the dashboard completely. That includes reading every secret Glance can resolve (`${secret:...}`, `${readFileFromEnv:...}`, environment variables) by sending it to a URL through a widget, and adding HTML or scripts to the page. Only grant `admin` to people you'd hand the server to.
+
+Without authentication, the editor refuses to start unless you opt in explicitly. Only do this when Glance is reachable by you alone:
+
+```yaml
+editor:
+  enabled: true
+  allow-unauthenticated: true
+```
+
+How it behaves:
+
+* Files are edited as raw text, so comments, formatting and `${...}` placeholders are kept exactly as written. Values are never expanded in the editor.
+* Every file pulled in with `$include` that lives inside the main config file's directory can be edited. Files outside of it are listed but read-only, and new includes pointing outside of it are rejected.
+* Changes are validated the same way as on startup before anything is written. Invalid changes are never saved.
+* If a file changed on disk after it was opened in the editor, the save is rejected rather than overwriting it.
+* The previous version of each saved file is kept next to it with a `.bak` suffix.
+* Glance reloads right after a save. If file watching isn't available, the editor tells you to restart.
+* Enabling the editor reserves the `editor` page slug.
+
+### Properties
+
+| Name | Type | Required | Default |
+| ---- | ---- | -------- | ------- |
+| enabled | boolean | no | false |
+| allow-unauthenticated | boolean | no | false |
 
 ## Server
 Server configuration is done through a top level `server` property. Example:

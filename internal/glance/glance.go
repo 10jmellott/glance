@@ -42,6 +42,10 @@ type application struct {
 	usernameHashToUsername map[string]string
 	authAttemptsMu         sync.Mutex
 	failedAuthAttempts     map[string]*failedAuthAttempt
+
+	// set by serveApp, used by the config editor
+	configPath          string
+	triggerConfigReload func() bool
 }
 
 func newApplication(c *config) (*application, error) {
@@ -158,7 +162,7 @@ func newApplication(c *config) (*application, error) {
 			page.Slug = titleToSlug(page.Title)
 		}
 
-		if slices.Contains(reservedPageSlugs, page.Slug) {
+		if slices.Contains(reservedPageSlugs, page.Slug) || (config.Editor.Enabled && page.Slug == editorPageSlug) {
 			return nil, fmt.Errorf("page slug \"%s\" is reserved", page.Slug)
 		}
 
@@ -458,6 +462,10 @@ func (a *application) server() (func() error, func() error) {
 	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
+
+	if a.Config.Editor.Enabled {
+		a.registerEditorRoutes(mux)
+	}
 
 	if a.RequiresAuth {
 		mux.HandleFunc("GET /login", a.handleLoginPageRequest)

@@ -1,0 +1,31 @@
+{{- template "document.html" . }}
+
+{{- define "document-title" }}Edit config{{ end }}
+
+{{- define "document-head-after" }}
+<link rel="stylesheet" href='{{ .App.StaticAssetPath "css/editor.css" }}'>
+<script type="module" src='{{ .App.StaticAssetPath "js/editor.js" }}'></script>
+{{- end }}
+
+{{- define "document-body" }}
+<div class="flex flex-column body-content">
+    <main class="editor content-bounds grow">
+        <div class="editor-header flex items-center justify-between gap-15 flex-wrap">
+            <h1 class="color-highlight size-h2">Edit config</h1>
+            <div class="flex items-center gap-10">
+                <a class="editor-button" href="{{ .App.Config.Server.BaseURL }}/">Back to dashboard</a>
+                <button class="editor-button" id="editor-validate" disabled>Validate</button>
+                <button class="editor-button editor-button-primary" id="editor-save" disabled>Save</button>
+            </div>
+        </div>
+
+        <div class="editor-files flex gap-10 flex-wrap" id="editor-files" role="tablist"></div>
+
+        <div class="editor-status" id="editor-status" role="status" aria-live="polite"></div>
+
+        <div class="widget-content-frame editor-frame">
+            <textarea class="editor-textarea" id="editor-textarea" spellcheck="false" autocomplete="off" autocapitalize="off" disabled aria-label="File contents"></textarea>
+        </div>
+    </main>
+</div>
+{{- end }}
