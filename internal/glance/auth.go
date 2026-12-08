@@ -259,23 +259,8 @@ func (a *application) isAuthorized(w http.ResponseWriter, r *http.Request) bool 
 // Returns the username of the logged in user, regenerating the session token
 // when it's close to expiring. Only meaningful when RequiresAuth is true.
 func (a *application) authorizedUsername(w http.ResponseWriter, r *http.Request) (string, bool) {
-	token, err := r.Cookie(AUTH_SESSION_COOKIE_NAME)
-	if err != nil || token.Value == "" {
-		return "", false
-	}
-
-	usernameHash, shouldRegenerate, err := verifySessionToken(token.Value, a.authSecretKey, time.Now())
-	if err != nil {
-		return "", false
-	}
-
-	username, exists := a.usernameHashToUsername[string(usernameHash)]
-	if !exists {
-		return "", false
-	}
-
-	_, exists = a.Config.Auth.Users[username]
-	if !exists {
+	username, shouldRegenerate, ok := a.sessionUsername(r)
+	if !ok {
 		return "", false
 	}
 
@@ -290,6 +275,30 @@ func (a *application) authorizedUsername(w http.ResponseWriter, r *http.Request)
 	}
 
 	return username, true
+}
+
+// Returns the user of the request's session without touching the response
+func (a *application) sessionUsername(r *http.Request) (string, bool, bool) {
+	token, err := r.Cookie(AUTH_SESSION_COOKIE_NAME)
+	if err != nil || token.Value == "" {
+		return "", false, false
+	}
+
+	usernameHash, shouldRegenerate, err := verifySessionToken(token.Value, a.authSecretKey, time.Now())
+	if err != nil {
+		return "", false, false
+	}
+
+	username, exists := a.usernameHashToUsername[string(usernameHash)]
+	if !exists {
+		return "", false, false
+	}
+
+	if _, exists = a.Config.Auth.Users[username]; !exists {
+		return "", false, false
+	}
+
+	return username, shouldRegenerate, true
 }
 
 // Handles sending the appropriate response for an unauthorized request and returns true if the request was unauthorized

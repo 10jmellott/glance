@@ -320,8 +320,12 @@ editor:
 
 How it behaves:
 
-* Files are edited as raw text, so comments, formatting and `${...}` placeholders are kept exactly as written. Values are never expanded in the editor.
-* The Form view lists every widget in the selected file and edits one widget at a time, with fields read from Glance's own widget definitions. Only the lines of the widget you change are rewritten; comments inside it are kept, and the rest of the file stays exactly as it was. Options without a form field can still be edited in the YAML view.
+* Edits work on the raw text of your files, so `${...}` placeholders are kept exactly as written and values are never expanded in the editor.
+* The editor shows your pages, columns and widgets the way the dashboard lays them out. You can add, remove, reorder and duplicate pages, columns and widgets, including widgets nested in `group` and `split-column`, and edit every option in the settings panel, whose fields come from Glance's own widget definitions. Page, server, theme, branding, document, authentication and editor settings are there too.
+* Only the lines you change are rewritten. Comments, blank lines and formatting everywhere else stay exactly as they were. Edit YAML opens the raw text of the file for anything the forms don't cover.
+* Files pulled in with `$include` show up as cards you can open, move or remove. Included files can be opened from the file picker and edited the same way.
+* The environment variables section lists the `${...}` variables your config uses and whether Glance can resolve each one. Values are never shown.
+* Admin users get an edit button next to the logout button on the dashboard.
 * Every file pulled in with `$include` that lives inside the main config file's directory can be edited. Files outside of it are listed but read-only, and new includes pointing outside of it are rejected.
 * Changes are validated the same way as on startup before anything is written. Invalid changes are never saved.
 * If a file changed on disk after it was opened in the editor, the save is rejected rather than overwriting it.

@@ -1,77 +1,140 @@
+import { icon } from "./editor-icons.js";
+
 const API = pageData.baseURL + "/api/editor";
 const WRITE_HEADERS = { "Content-Type": "application/json", "X-Glance-Editor": "1" };
 
-const filesEl = document.getElementById("editor-files");
-const statusEl = document.getElementById("editor-status");
-const textarea = document.getElementById("editor-textarea");
-const validateButton = document.getElementById("editor-validate");
-const saveButton = document.getElementById("editor-save");
+const WIDGET_TYPES = [
+    ["rss", "RSS", "rss"],
+    ["bookmarks", "Bookmarks", "bookmark"],
+    ["html", "HTML", "code-xml"],
+    ["weather", "Weather", "cloud"],
+    ["clock", "Clock", "clock"],
+    ["monitor", "Monitor", "activity"],
+    ["search", "Search", "search"],
+    ["videos", "Videos", "play"],
+    ["hacker-news", "Hacker News", "flame"],
+    ["lobsters", "Lobsters", "globe"],
+    ["reddit", "Reddit", "radio"],
+    ["markets", "Markets", "trending-up"],
+    ["to-do", "To-do", "list-todo"],
+    ["calendar", "Calendar", "calendar"],
+    ["releases", "Releases", "package"],
+    ["repository", "Repository", "git-branch"],
+    ["server-stats", "Server Stats", "server"],
+    ["docker-containers", "Docker Containers", "container"],
+    ["dns-stats", "DNS Stats", "wifi"],
+    ["change-detection", "Change Detection", "eye"],
+    ["twitch-channels", "Twitch Channels", "tv"],
+    ["twitch-top-games", "Twitch Top Games", "gamepad-2"],
+    ["iframe", "iFrame", "globe"],
+    ["extension", "Extension", "puzzle"],
+    ["custom-api", "Custom API", "code-xml"],
+    ["group", "Group", "layers"],
+    ["split-column", "Split Column", "columns-2"],
+];
+const WIDGET_ICONS = Object.fromEntries(WIDGET_TYPES.map(([type, , iconName]) => [type, iconName]));
+const WIDGET_LABELS = Object.fromEntries(WIDGET_TYPES.map(([type, label]) => [type, label]));
+WIDGET_ICONS["calendar-legacy"] = "calendar";
 
-const formView = document.getElementById("editor-form-view");
-const yamlView = document.getElementById("editor-yaml-view");
-const outlineEl = document.getElementById("editor-outline");
-const formEl = document.getElementById("editor-form");
-const viewButtons = document.querySelectorAll(".editor-view");
+// Fields every widget has, shown first under "General"
+const SHARED_FIELDS = ["title", "title-url", "hide-header", "css-class", "cache"];
+// Fields whose suggested values aren't the only valid ones
+const OPEN_OPTION_FIELDS = new Set(["search-engine", "target"]);
+const SECTION_LABELS = { server: "Server", theme: "Theme", branding: "Branding", document: "Document", auth: "Authentication", editor: "Editor" };
+const SECTION_ORDER = ["server", "theme", "branding", "document", "auth", "editor"];
+const FIELD_HINTS = {
+    "background-color": "HSL, e.g. 240 8 9",
+    "primary-color": "HSL, e.g. 43 50 70",
+    "positive-color": "HSL",
+    "negative-color": "HSL",
+    "cache": "e.g. 30m, 1h, 6h",
+    "secret-key": "Generate with: glance secret:make",
+};
 
 const state = {
     files: [],        // as returned by the API
     edits: new Map(), // path -> edited contents
-    active: null,     // path of the file shown in the textarea
-    busy: false,
-    view: "yaml",
-    schema: null,     // widget type -> fields
-    outline: [],
+    active: null,     // path of the file being edited
+    model: null,
+    modelError: null,
+    schema: null,
+    variables: null,
+    pageIndex: 0,
     selected: null,   // JSON of the selected widget's path
+    queue: Promise.resolve(),
+    busy: false,
 };
 
-function setStatus(kind, message) {
-    statusEl.dataset.kind = kind;
-    statusEl.textContent = message;
+const $ = id => document.getElementById(id);
+const sidebar = $("sidebar");
+const canvas = $("canvas");
+const settings = $("settings");
+const fileSelect = $("file-select");
+const saveButton = $("save-button");
+const validateButton = $("validate-button");
+const revertButton = $("revert-button");
+const yamlButton = $("yaml-button");
+const dirtyIndicator = $("dirty-indicator");
+const toastEl = $("toast");
+const modalRoot = $("modal-root");
+
+//
+// DOM helpers
+//
+
+function h(tag, props = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [key, value] of Object.entries(props)) {
+        if (value === undefined || value === null || value === false) continue;
+        if (key === "class") el.className = value;
+        else if (key === "text") el.textContent = value;
+        else if (key === "icon") el.innerHTML = icon(value, props.iconSize ?? 14);
+        else if (key === "iconSize") continue;
+        else if (key.startsWith("on")) el.addEventListener(key.slice(2).toLowerCase(), value);
+        else if (key === "value" || key === "selected" || key === "disabled") el[key] = value;
+        else el.setAttribute(key, value === true ? "" : value);
+    }
+    for (const child of children.flat()) {
+        if (child === null || child === undefined || child === false) continue;
+        el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return el;
 }
 
-function changedFiles() {
-    return state.files
-        .filter(f => state.edits.has(f.path) && state.edits.get(f.path) !== f.contents)
-        .map(f => ({ path: f.path, contents: state.edits.get(f.path), hash: f.hash }));
+function iconButton(iconName, title, onClick, { disabled = false, cls = "icon-btn", size = 13 } = {}) {
+    return h("button", {
+        type: "button", class: cls, title, "aria-label": title, disabled, icon: iconName, iconSize: size,
+        onClick: e => { e.stopPropagation(); onClick(e); },
+    });
 }
 
-function render() {
-    filesEl.replaceChildren(...state.files.map(file => {
-        const button = document.createElement("button");
-        button.className = "editor-file";
-        button.type = "button";
-        button.role = "tab";
-        button.textContent = file.path;
-        button.disabled = !file.editable;
-        button.title = file.editable ? "" : "Outside the config directory, edit it on disk";
-        button.setAttribute("aria-selected", String(file.path === state.active));
-        button.dataset.dirty = String(state.edits.has(file.path) && state.edits.get(file.path) !== file.contents);
-        button.addEventListener("click", () => selectFile(file.path));
-        return button;
-    }));
-
-    const hasChanges = changedFiles().length > 0;
-    validateButton.disabled = state.busy || !hasChanges;
-    saveButton.disabled = state.busy || !hasChanges;
-    textarea.disabled = state.busy || state.active === null;
+function humanize(key) {
+    const text = key.replace(/-/g, " ");
+    return (text.charAt(0).toUpperCase() + text.slice(1))
+        .replace(/\burl\b/gi, "URL").replace(/\bcss\b/gi, "CSS").replace(/\bapi\b/gi, "API").replace(/\bhtml\b/gi, "HTML");
 }
 
-function currentContents() {
-    const file = state.files.find(f => f.path === state.active);
-    if (!file) return "";
-    return state.edits.has(file.path) ? state.edits.get(file.path) : file.contents;
+function singular(key) {
+    return humanize(key).replace(/ies$/, "y").replace(/s$/, "");
 }
 
-function selectFile(path) {
-    const file = state.files.find(f => f.path === path);
-    if (!file || !file.editable) return;
-
-    if (state.active !== path) state.selected = null;
-    state.active = path;
-    textarea.value = currentContents();
-    render();
-    if (state.view === "form") refreshOutline();
+let toastTimer;
+function toast(kind, message, sticky = false) {
+    clearTimeout(toastTimer);
+    toastEl.dataset.kind = kind;
+    toastEl.textContent = message;
+    toastEl.hidden = false;
+    if (!sticky) toastTimer = setTimeout(() => (toastEl.hidden = true), kind === "error" ? 9000 : 3500);
 }
+toastEl.addEventListener("click", () => (toastEl.hidden = true));
+
+document.querySelectorAll("[data-icon]").forEach(el => {
+    el.innerHTML = icon(el.dataset.icon, Number(el.dataset.iconSize ?? 14));
+});
+
+//
+// API
+//
 
 async function readJSON(response) {
     try {
@@ -85,327 +148,704 @@ function describeError(body) {
     return body.path ? `${body.path}: ${body.error}` : body.error;
 }
 
-async function load() {
-    const response = await fetch(`${API}/config`, { cache: "no-store" });
-    const body = await readJSON(response);
-
-    if (!response.ok) {
-        setStatus("error", describeError(body));
-        return;
-    }
-
-    state.files = body.files;
-    state.edits.clear();
-    const main = state.files.find(f => f.main);
-    state.active = null;
-    if (main) selectFile(main.path);
-    render();
-}
-
-async function send(method, url) {
-    const files = changedFiles();
-    if (files.length === 0) return null;
-
-    state.busy = true;
-    render();
-
+async function api(method, path, body) {
+    const options = { method, cache: "no-store" };
+    if (method !== "GET") options.headers = WRITE_HEADERS;
+    if (body !== undefined) options.body = JSON.stringify(body);
     try {
-        const response = await fetch(url, { method, headers: WRITE_HEADERS, body: JSON.stringify({ files }) });
-        return { response, body: await readJSON(response) };
+        const response = await fetch(API + path, options);
+        return { ok: response.ok, status: response.status, body: await readJSON(response) };
     } catch (e) {
-        return { response: { ok: false }, body: { error: "Request failed: " + e.message } };
-    } finally {
-        state.busy = false;
-        render();
+        return { ok: false, status: 0, body: { error: "Request failed: " + e.message } };
     }
 }
-
-async function validate() {
-    const result = await send("POST", `${API}/validate`);
-    if (!result) return;
-
-    if (result.response.ok) setStatus("ok", "Config is valid.");
-    else setStatus("error", describeError(result.body));
-}
-
-async function waitForReload() {
-    // the server restarts on reload, wait for it to go away and come back
-    const deadline = Date.now() + 15000;
-    await new Promise(r => setTimeout(r, 800));
-
-    while (Date.now() < deadline) {
-        try {
-            const response = await fetch(pageData.baseURL + "/api/healthz", { cache: "no-store" });
-            if (response.ok) return true;
-        } catch {}
-        await new Promise(r => setTimeout(r, 500));
-    }
-
-    return false;
-}
-
-async function save() {
-    const result = await send("PUT", `${API}/config`);
-    if (!result) return;
-
-    if (!result.response.ok) {
-        setStatus("error", describeError(result.body));
-        return;
-    }
-
-    const active = state.active;
-    state.files = result.body.files;
-    state.edits.clear();
-    selectFile(state.files.some(f => f.path === active) ? active : state.files.find(f => f.main)?.path);
-    if (state.view === "form") refreshOutline();
-
-    if (result.body.reload === "restart-required") {
-        setStatus("info", "Saved. File watching isn't available, restart Glance to apply the changes.");
-        return;
-    }
-
-    state.busy = true;
-    setStatus("info", "Saved. Reloading…");
-    render();
-
-    const back = await waitForReload();
-    state.busy = false;
-    render();
-    setStatus(back ? "ok" : "error", back ? "Saved and reloaded." : "Saved, but Glance didn't come back within 15 seconds. Check its logs.");
-}
-
-textarea.addEventListener("input", () => {
-    if (state.active === null) return;
-    state.edits.set(state.active, textarea.value);
-    statusEl.textContent = "";
-    render();
-});
-
-textarea.addEventListener("keydown", e => {
-    if (e.key === "Tab" && !e.shiftKey) {
-        e.preventDefault();
-        textarea.setRangeText("  ", textarea.selectionStart, textarea.selectionEnd, "end");
-        textarea.dispatchEvent(new Event("input"));
-    } else if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        if (!saveButton.disabled) save();
-    }
-});
-
-window.addEventListener("beforeunload", e => {
-    if (changedFiles().length > 0) e.preventDefault();
-});
 
 //
-// Form view
+// File state
 //
 
-async function postJSON(url, body) {
-    const response = await fetch(url, { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) });
-    return { ok: response.ok, body: await readJSON(response) };
+function activeFile() {
+    return state.files.find(f => f.path === state.active);
 }
 
-async function loadSchema() {
-    if (state.schema) return state.schema;
-    const response = await fetch(`${API}/schema`, { cache: "no-store" });
-    const body = await readJSON(response);
-    if (!response.ok) throw new Error(describeError(body));
-    state.schema = Object.fromEntries(body.widgets.map(w => [w.type, w.fields]));
-    return state.schema;
+function currentContents() {
+    const file = activeFile();
+    if (!file) return "";
+    return state.edits.has(file.path) ? state.edits.get(file.path) : file.contents;
 }
 
-function setView(view) {
-    state.view = view;
-    viewButtons.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
-    formView.hidden = view !== "form";
-    yamlView.hidden = view !== "yaml";
-    if (view === "form") refreshOutline();
-    else textarea.value = currentContents();
+function changedFiles() {
+    return state.files
+        .filter(f => state.edits.has(f.path) && state.edits.get(f.path) !== f.contents)
+        .map(f => ({ path: f.path, contents: state.edits.get(f.path), hash: f.hash }));
 }
 
-async function refreshOutline() {
-    if (state.active === null) return;
+function renderChrome() {
+    const dirty = changedFiles();
+    dirtyIndicator.hidden = dirty.length === 0;
+    dirtyIndicator.textContent = dirty.length > 1 ? `Unsaved changes in ${dirty.length} files` : "Unsaved changes";
+    revertButton.hidden = dirty.length === 0;
+    saveButton.disabled = state.busy || dirty.length === 0;
+    validateButton.disabled = state.busy;
 
-    try {
-        await loadSchema();
-    } catch (e) {
-        setStatus("error", e.message);
-        return;
-    }
-
-    const result = await postJSON(`${API}/outline`, { contents: currentContents() });
-    if (!result.ok) {
-        outlineEl.replaceChildren();
-        formEl.replaceChildren(el("p", "color-subdue", "This file can't be shown as a form until its YAML is fixed: " + describeError(result.body)));
-        return;
-    }
-
-    state.outline = result.body.entries;
-    renderOutline();
-
-    const selected = state.outline.find(e => JSON.stringify(e.path) === state.selected);
-    if (selected) renderForm(selected);
-    else formEl.replaceChildren(el("p", "color-subdue", state.outline.length ? "Pick a widget to edit." : "No widgets in this file."));
-}
-
-function el(tag, className, text) {
-    const e = document.createElement(tag);
-    if (className) e.className = className;
-    if (text !== undefined) e.textContent = text;
-    return e;
-}
-
-function renderOutline() {
-    const groups = new Map();
-    for (const entry of state.outline) {
-        const key = entry.context.join(" / ") || state.active;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(entry);
-    }
-
-    outlineEl.replaceChildren(...[...groups].map(([label, entries]) => {
-        const group = el("div", "editor-outline-group");
-        group.append(el("div", "editor-outline-label size-h6 color-subdue", label));
-        for (const entry of entries) {
-            const button = el("button", "editor-outline-item");
-            button.type = "button";
-            if (entry.include) {
-                button.textContent = "Included: " + entry.include;
-                button.addEventListener("click", () => openInclude(entry.include));
-            } else {
-                const title = entry.values?.title;
-                button.textContent = title ? `${title} (${entry.type})` : entry.type;
-                button.setAttribute("aria-current", String(JSON.stringify(entry.path) === state.selected));
-                button.addEventListener("click", () => {
-                    state.selected = JSON.stringify(entry.path);
-                    renderOutline();
-                    renderForm(entry);
-                });
-            }
-            group.append(button);
-        }
-        return group;
+    fileSelect.hidden = state.files.length < 2;
+    fileSelect.replaceChildren(...state.files.map(f => {
+        const isDirty = dirty.some(d => d.path === f.path);
+        return h("option", {
+            value: f.path,
+            disabled: !f.editable,
+            selected: f.path === state.active,
+            text: (isDirty ? "● " : "") + f.path + (f.editable ? "" : " (read-only)"),
+        });
     }));
 }
 
-function openInclude(includePath) {
-    const normalized = includePath.replace(/^\.\//, "");
-    const file = state.files.find(f => f.path === normalized || f.path.endsWith("/" + normalized) || normalized.endsWith(f.path));
-    if (file && file.editable) selectFile(file.path);
-    else setStatus("info", `${includePath} isn't editable here.`);
-}
-
-// Builds inputs for a list of field definitions. Returns the element and a
-// read function that gives back the current values, omitting empty ones.
-function buildFields(fields, values, yamlValues, depth) {
-    const container = el("div", "editor-fields");
-    const readers = [];
-
-    for (const field of fields) {
-        if (field.kind === "widgets") continue;
-
-        const row = el("div", "editor-field");
-        const id = "f-" + Math.random().toString(36).slice(2);
-        const label = el("label", "editor-field-label", field.key);
-        label.htmlFor = id;
-        row.append(label);
-
-        const value = values?.[field.key];
-        const input = buildInput(field, value, yamlValues?.[field.key], id, depth);
-        row.append(input.element);
-        container.append(row);
-        readers.push([field, input.read]);
+async function loadFiles({ keepActive = false } = {}) {
+    const result = await api("GET", "/config");
+    if (!result.ok) {
+        toast("error", describeError(result.body), true);
+        return;
     }
 
-    return {
-        element: container,
-        read() {
-            const out = {};
-            for (const [field, read] of readers) {
-                const v = read();
-                if (v !== undefined) out[field.key] = v;
-            }
-            return out;
-        },
-        readers,
-    };
+    const previous = state.active;
+    state.files = result.body.files;
+    state.edits.clear();
+
+    const keep = keepActive && state.files.some(f => f.path === previous && f.editable);
+    await openFile(keep ? previous : state.files.find(f => f.main)?.path, { keepSelection: keep });
 }
 
-function buildInput(field, value, yamlText, id, depth) {
+async function openFile(path, { keepSelection = false } = {}) {
+    const file = state.files.find(f => f.path === path);
+    if (!file || !file.editable) return;
+
+    if (!keepSelection) {
+        state.pageIndex = 0;
+        state.selected = null;
+    }
+    state.active = path;
+
+    const result = await api("POST", "/model", { contents: currentContents() });
+    state.model = result.ok ? result.body.model : null;
+    state.modelError = result.ok ? null : describeError(result.body);
+    renderAll();
+}
+
+function openInclude(includePath) {
+    const clean = includePath.trim().replace(/^\.\//, "");
+    const file = state.files.find(f => f.path === clean || f.path.endsWith("/" + clean) || clean.endsWith("/" + f.path));
+    if (file && file.editable) {
+        openFile(file.path);
+    } else {
+        toast("info", `${includePath} can't be edited here.`);
+    }
+}
+
+// Runs edit operations on the active file one at a time, each against the
+// result of the previous one
+function apply(ops, { rerenderSettings = true, after } = {}) {
+    state.queue = state.queue.then(async () => {
+        const result = await api("POST", "/apply", { contents: currentContents(), ops });
+        if (!result.ok) {
+            toast("error", describeError(result.body));
+            renderAll();
+            return false;
+        }
+
+        state.edits.set(state.active, result.body.contents);
+        state.model = result.body.model;
+        state.modelError = null;
+        if (after) after();
+        renderSidebar();
+        renderCanvas();
+        if (rerenderSettings) renderSettings();
+        renderChrome();
+        return true;
+    });
+    return state.queue;
+}
+
+//
+// Model lookups
+//
+
+function pages() {
+    return state.model?.pages ?? [];
+}
+
+function activePage() {
+    const list = pages();
+    if (state.pageIndex >= list.length) state.pageIndex = Math.max(0, list.length - 1);
+    return list[state.pageIndex];
+}
+
+function allWidgetLists() {
+    const lists = [];
+    const visit = (widgets, path) => {
+        lists.push({ widgets, path });
+        for (const w of widgets) if (w.childrenPath) visit(w.children ?? [], w.childrenPath);
+    };
+    if (state.model?.kind === "widgets") visit(state.model.widgets, state.model.widgetsPath);
+    for (const page of pages()) {
+        for (const column of page.columns) visit(column.widgets, column.widgetsPath);
+        if (page.headWidgets) visit(page.headWidgets, page.headWidgetsPath);
+    }
+    return lists;
+}
+
+function findSelectedWidget() {
+    if (!state.selected) return null;
+    for (const { widgets } of allWidgetLists()) {
+        const found = widgets.find(w => JSON.stringify(w.path) === state.selected);
+        if (found) return found;
+    }
+    return null;
+}
+
+function select(widget) {
+    state.selected = widget ? JSON.stringify(widget.path) : null;
+    renderCanvas();
+    renderSettings();
+}
+
+//
+// Sidebar
+//
+
+function renderSidebar() {
+    const kind = state.model?.kind;
+    const list = pages();
+
+    if (kind !== "config" && kind !== "page") {
+        sidebar.replaceChildren(
+            h("div", { class: "section-label sidebar__section-label", text: "File" }),
+            h("div", { class: "sidebar__note", text: kind === "widgets" ? `${state.active} is a list of widgets included from another file.` : `${state.active ?? ""}` }),
+        );
+        return;
+    }
+
+    const isConfig = kind === "config";
+    const items = list.map((page, i) => {
+        const name = page.include ? `Included: ${page.include}` : String(page.values?.name ?? `Page ${i + 1}`);
+        const item = h("div", {
+            class: "sidebar__page-item" + (i === state.pageIndex ? " sidebar__page-item--active" : ""),
+            role: "button",
+            tabindex: "0",
+            "aria-current": i === state.pageIndex ? "page" : null,
+            title: page.include ? null : "Double-click to rename",
+            onClick: () => {
+                if (page.include) return openInclude(page.include);
+                if (i === state.pageIndex && !state.selected) return;
+                state.pageIndex = i;
+                state.selected = null;
+                renderAll();
+            },
+            onKeydown: e => { if (e.key === "Enter" && e.target === item) item.click(); },
+            onDblclick: e => { e.preventDefault(); if (!page.include) startRename(item, page); },
+        },
+            h("span", { class: "sidebar__page-name", text: name }),
+            isConfig ? h("div", { class: "sidebar__page-actions" },
+                iconButton("chevron-up", "Move up", () => movePage(i, i - 1), { disabled: i === 0, cls: "icon-btn sidebar__page-btn", size: 11 }),
+                iconButton("chevron-down", "Move down", () => movePage(i, i + 1), { disabled: i === list.length - 1, cls: "icon-btn sidebar__page-btn", size: 11 }),
+                page.include ? null : iconButton("copy", "Duplicate page", () => duplicatePage(i, page), { cls: "icon-btn sidebar__page-btn action-btn--duplicate", size: 11 }),
+                list.length > 1 ? iconButton("trash-2", "Delete page", () => deletePage(i, name), { cls: "icon-btn sidebar__page-btn action-btn--delete", size: 11 }) : null,
+            ) : null,
+        );
+        return item;
+    });
+
+    sidebar.replaceChildren(
+        h("div", { class: "section-label sidebar__section-label", text: "Pages" }),
+        h("nav", { class: "sidebar__list" }, items),
+        isConfig ? h("div", { class: "sidebar__footer" },
+            h("button", { type: "button", class: "app-btn app-btn--ghost", onClick: addPage }, h("span", { icon: "plus" }), "Add page"),
+        ) : null,
+    );
+}
+
+function startRename(item, page) {
+    const nameEl = item.querySelector(".sidebar__page-name");
+    const actions = item.querySelector(".sidebar__page-actions");
+    const input = h("input", { class: "sidebar__rename-input", value: String(page.values?.name ?? ""), "aria-label": "Page name" });
+    let done = false;
+    const finish = commit => {
+        if (done) return;
+        done = true;
+        const value = input.value.trim();
+        if (commit && value && value !== page.values?.name) {
+            apply([{ op: "set", path: page.path, changes: [{ key: "name", value }] }]);
+        } else {
+            renderSidebar();
+        }
+    };
+    input.addEventListener("click", e => e.stopPropagation());
+    input.addEventListener("dblclick", e => e.stopPropagation());
+    input.addEventListener("blur", () => finish(true));
+    input.addEventListener("keydown", e => {
+        e.stopPropagation();
+        if (e.key === "Enter") finish(true);
+        if (e.key === "Escape") finish(false);
+    });
+    nameEl.replaceWith(input);
+    actions?.remove();
+    input.focus();
+    input.select();
+}
+
+function addPage() {
+    const count = pages().length;
+    apply([{ op: "insert", path: ["pages"], value: { name: `Page ${count + 1}`, columns: [{ size: "full", widgets: [] }] } }], {
+        after: () => { state.pageIndex = count; state.selected = null; },
+    });
+}
+
+function movePage(from, to) {
+    apply([{ op: "move", path: ["pages", from], to: ["pages"], index: to }], {
+        after: () => {
+            if (state.pageIndex === from) state.pageIndex = to;
+            else if (state.pageIndex === to) state.pageIndex = from;
+        },
+    });
+}
+
+function duplicatePage(index, page) {
+    const changes = [{ key: "name", value: `${page.values?.name ?? "Page"} (copy)` }];
+    if (page.keys?.includes("slug")) changes.push({ key: "slug", value: null });
+    apply([
+        { op: "duplicate", path: ["pages", index] },
+        { op: "set", path: ["pages", index + 1], changes },
+    ], { after: () => { state.pageIndex = index + 1; state.selected = null; } });
+}
+
+function deletePage(index, name) {
+    if (!confirm(`Delete the page "${name}"?`)) return;
+    apply([{ op: "remove", path: ["pages", index] }], {
+        after: () => {
+            if (state.pageIndex > index || state.pageIndex >= pages().length) state.pageIndex = Math.max(0, state.pageIndex - 1);
+            state.selected = null;
+        },
+    });
+}
+
+//
+// Canvas
+//
+
+function canvasMessage(text, detail, action) {
+    canvas.replaceChildren(h("div", { class: "canvas__message" },
+        h("p", { text }),
+        detail ? h("p", { class: "panel-hint", text: detail }) : null,
+        action ?? null,
+    ));
+}
+
+function renderCanvas() {
+    if (!state.model) {
+        if (state.modelError) {
+            canvasMessage("This file can't be shown until its YAML is fixed.", state.modelError,
+                h("button", { type: "button", class: "app-btn app-btn--ghost", onClick: openYamlModal, text: "Edit YAML" }));
+        } else {
+            canvasMessage("Loading…");
+        }
+        return;
+    }
+
+    if (state.model.kind === "widgets") {
+        canvas.replaceChildren(h("div", { class: "canvas__inner" },
+            h("div", { class: "canvas__columns" },
+                renderColumn({ size: "full", widgets: state.model.widgets, widgetsPath: state.model.widgetsPath, label: "Widgets" }, null, 0, 1),
+            ),
+        ));
+        return;
+    }
+
+    const page = activePage();
+    if (!page || state.model.kind === "other") {
+        canvasMessage("This file doesn't contain pages or widgets the visual editor understands.", null,
+            h("button", { type: "button", class: "app-btn app-btn--ghost", onClick: openYamlModal, text: "Edit YAML" }));
+        return;
+    }
+
+    if (page.include) {
+        canvasMessage(`This page is included from ${page.include}.`, null,
+            h("button", { type: "button", class: "app-btn app-btn--ghost", onClick: () => openInclude(page.include), text: "Open file" }));
+        return;
+    }
+
+    const columns = page.columns;
+    const maxColumns = page.values?.width === "slim" ? 2 : 3;
+
+    canvas.replaceChildren(h("div", { class: "canvas__inner", onClick: e => { if (e.target === e.currentTarget) select(null); } },
+        page.headWidgets?.length ? h("div", { class: "canvas__head" },
+            renderColumn({ size: "full", widgets: page.headWidgets, widgetsPath: page.headWidgetsPath, label: "Head widgets" }, null, 0, 1),
+        ) : null,
+        h("div", { class: "canvas__columns" },
+            columns.map((column, i) => renderColumn(column, page, i, columns.length)),
+            columns.length < maxColumns ? h("button", {
+                type: "button", class: "add-column-btn", title: "Add column", "aria-label": "Add column", icon: "plus",
+                onClick: () => apply([{ op: "insert", path: page.columnsPath, value: { size: "small", widgets: [] } }]),
+            }) : null,
+        ),
+    ));
+}
+
+function renderColumn(column, page, index, count) {
+    const fullCount = page ? page.columns.filter(c => c.size === "full").length : 0;
+    const canShrink = column.size === "full" && fullCount > 1;
+    const canGrow = column.size !== "full" && fullCount < 2;
+    const label = column.label ?? (column.size === "full" ? "Full" : column.size === "small" ? "Small" : "Column");
+
+    const header = h("div", { class: "canvas__column-header" },
+        h("span", { class: "section-label", text: label }),
+        page ? h("div", { class: "canvas__column-actions" },
+            iconButton(column.size === "full" ? "minimize-2" : "maximize-2", column.size === "full" ? "Switch to small" : "Switch to full",
+                () => apply([{ op: "set", path: column.path, changes: [{ key: "size", value: column.size === "full" ? "small" : "full" }] }]),
+                { disabled: column.size === "full" ? !canShrink : !canGrow }),
+            iconButton("x", "Remove column", () => {
+                if (column.widgets.length && !confirm(`Remove this column and its ${column.widgets.length} widget(s)?`)) return;
+                apply([{ op: "remove", path: column.path }], { after: () => (state.selected = null) });
+            }, { disabled: count <= 1 }),
+        ) : null,
+    );
+
+    const siblings = page ? page.columns : null;
+    return h("div", { class: `canvas__column canvas__column--${column.size === "small" ? "small" : "full"}` },
+        header,
+        h("div", { class: "canvas__widgets" },
+            column.widgets.map((widget, i) => renderWidgetCard(widget, column.widgets, column.widgetsPath, i, siblings ? {
+                left: index > 0 ? siblings[index - 1].widgetsPath : null,
+                right: index < siblings.length - 1 ? siblings[index + 1].widgetsPath : null,
+            } : {})),
+            h("button", { type: "button", class: "add-widget-btn", onClick: () => openWidgetPicker(column.widgetsPath) },
+                h("span", { icon: "plus", iconSize: 13 }), "Add widget"),
+        ),
+    );
+}
+
+function renderWidgetCard(widget, siblings, listPath, index, neighbours = {}) {
+    const moveTo = (targetPath, targetIndex) => apply([{ op: "move", path: widget.path, to: targetPath, index: targetIndex }], {
+        after: () => (state.selected = null),
+    });
+
+    const actions = h("div", { class: "widget-card__actions" },
+        "left" in neighbours ? iconButton("chevron-left", "Move to left column", () => moveTo(neighbours.left), { disabled: !neighbours.left, cls: "action-btn" }) : null,
+        iconButton("chevron-up", "Move up", () => moveTo(listPath, index - 1), { disabled: index === 0, cls: "action-btn" }),
+        iconButton("chevron-down", "Move down", () => moveTo(listPath, index + 1), { disabled: index === siblings.length - 1, cls: "action-btn" }),
+        "right" in neighbours ? iconButton("chevron-right", "Move to right column", () => moveTo(neighbours.right), { disabled: !neighbours.right, cls: "action-btn" }) : null,
+        h("div", { class: "widget-card__actions-spacer" }),
+        widget.include ? null : iconButton("copy", "Duplicate", () => apply([{ op: "duplicate", path: widget.path }]), { cls: "action-btn action-btn--duplicate" }),
+        iconButton("trash-2", "Delete", () => {
+            const label = widget.include ? `the include of ${widget.include}` : `this ${widget.type} widget`;
+            if (!confirm(`Delete ${label}?`)) return;
+            apply([{ op: "remove", path: widget.path }], { after: () => (state.selected = null) });
+        }, { cls: "action-btn action-btn--delete" }),
+    );
+
+    if (widget.include) {
+        return h("div", { class: "widget-card widget-card--include" },
+            h("div", { class: "widget-card__header" },
+                h("span", { class: "widget-card__icon", icon: "file-code" }),
+                h("span", { class: "type-chip type-chip--include", text: "include" }),
+                h("span", { class: "widget-card__title", text: widget.include }),
+                h("div", { class: "widget-card__actions-spacer" }),
+                h("button", { type: "button", class: "app-btn app-btn--ghost", style: "height: 24px", onClick: () => openInclude(widget.include), text: "Open" }),
+            ),
+            actions,
+        );
+    }
+
+    const selected = JSON.stringify(widget.path) === state.selected;
+    const title = widget.values?.title;
+    const card = h("div", {
+        class: "widget-card" + (selected ? " widget-card--selected" : ""),
+        tabindex: "0",
+        role: "button",
+        "aria-pressed": String(selected),
+        "aria-label": `${widget.type} widget${title ? ": " + title : ""}`,
+        onClick: e => { e.stopPropagation(); select(widget); },
+        onKeydown: e => { if (e.key === "Enter" && e.target === card) select(widget); },
+    },
+        h("div", { class: "widget-card__header" },
+            h("span", { class: "widget-card__icon", icon: WIDGET_ICONS[widget.type] ?? "globe" }),
+            h("span", { class: "type-chip", text: widget.type || "unknown" }),
+            title ? h("span", { class: "widget-card__title", text: String(title) }) : null,
+        ),
+        widget.childrenPath ? h("div", { class: "widget-card__children", onClick: e => e.stopPropagation() },
+            (widget.children ?? []).map((child, i) => renderWidgetCard(child, widget.children, widget.childrenPath, i)),
+            h("button", { type: "button", class: "add-widget-btn add-widget-btn--small", onClick: () => openWidgetPicker(widget.childrenPath) },
+                h("span", { icon: "plus", iconSize: 12 }), "Add widget"),
+        ) : null,
+        actions,
+    );
+
+    return card;
+}
+
+//
+// Modals
+//
+
+function openModal(panel) {
+    const previousFocus = document.activeElement;
+    const overlay = h("div", { class: "modal-overlay" }, panel);
+    const onKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+    const close = () => {
+        overlay.remove();
+        document.removeEventListener("keydown", onKey, true);
+        previousFocus?.focus?.();
+    };
+    overlay.addEventListener("mousedown", e => { if (e.target === overlay) close(); });
+    document.addEventListener("keydown", onKey, true);
+    modalRoot.replaceChildren(overlay);
+    return close;
+}
+
+function openWidgetPicker(listPath) {
+    let close;
+    const panel = h("div", { class: "modal-panel", role: "dialog", "aria-modal": "true", "aria-label": "Add widget" },
+        h("div", { class: "modal-panel__header" },
+            h("span", { class: "modal-panel__title", text: "Add Widget" }),
+            iconButton("x", "Close", () => close(), { size: 16 }),
+        ),
+        h("div", { class: "picker-grid" }, WIDGET_TYPES.map(([type, label, iconName]) =>
+            h("button", {
+                type: "button", class: "picker-item",
+                onClick: () => {
+                    close();
+                    const list = allWidgetLists().find(l => JSON.stringify(l.path) === JSON.stringify(listPath));
+                    const newIndex = list ? list.widgets.length : 0;
+                    apply([{ op: "insert", path: listPath, value: { type } }], {
+                        after: () => (state.selected = JSON.stringify([...listPath, newIndex])),
+                    });
+                },
+            }, h("span", { icon: iconName, iconSize: 16 }), h("span", { text: label })),
+        )),
+    );
+    close = openModal(panel);
+    panel.querySelector(".picker-item")?.focus();
+}
+
+function openYamlModal() {
+    const original = currentContents();
+    const textarea = h("textarea", { class: "yaml-editor", spellcheck: "false", "aria-label": `${state.active} contents` });
+    textarea.value = original;
+    textarea.addEventListener("keydown", e => {
+        if (e.key === "Tab" && !e.shiftKey) {
+            e.preventDefault();
+            textarea.setRangeText("  ", textarea.selectionStart, textarea.selectionEnd, "end");
+        }
+    });
+
+    let close;
+    const applyText = async () => {
+        close();
+        if (textarea.value === original) return;
+        state.edits.set(state.active, textarea.value);
+        await openFile(state.active, { keepSelection: true });
+    };
+
+    const copyLabel = h("span", { text: "Copy" });
+    const copyButton = h("button", { type: "button", class: "app-btn app-btn--ghost", onClick: async () => {
+        await navigator.clipboard.writeText(textarea.value);
+        copyLabel.textContent = "Copied!";
+        setTimeout(() => (copyLabel.textContent = "Copy"), 1500);
+    } }, h("span", { icon: "clipboard", iconSize: 13 }), copyLabel);
+
+    const panel = h("div", { class: "modal-panel modal-panel--wide", role: "dialog", "aria-modal": "true", "aria-label": "Edit YAML" },
+        h("div", { class: "modal-panel__header" },
+            h("span", { class: "modal-panel__title", text: state.active ?? "YAML" }),
+            h("div", { class: "modal-panel__actions" },
+                copyButton,
+                h("button", { type: "button", class: "app-btn app-btn--ghost", onClick: () => download(state.active, textarea.value) },
+                    h("span", { icon: "download", iconSize: 13 }), "Download"),
+                h("button", { type: "button", class: "app-btn app-btn--primary", onClick: applyText, text: "Apply" }),
+                iconButton("x", "Close without applying", () => close(), { size: 16 }),
+            ),
+        ),
+        textarea,
+    );
+    close = openModal(panel);
+    textarea.focus();
+}
+
+function download(path, contents) {
+    const a = h("a", { href: URL.createObjectURL(new Blob([contents], { type: "text/yaml" })), download: (path ?? "glance.yml").split("/").pop() });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+//
+// Settings panel
+//
+
+function renderSettings() {
+    const widget = findSelectedWidget();
+    if (state.selected && !widget) state.selected = null;
+
+    if (widget) {
+        const schema = state.schema?.widgets.find(w => w.type === widget.type);
+        const header = h("div", { class: "settings-panel__header" },
+            h("span", { class: "settings-panel__title", text: widget.values?.title ? String(widget.values.title) : (WIDGET_LABELS[widget.type] ?? humanize(widget.type || "widget")) }),
+            h("span", { class: "type-chip", text: widget.type }),
+            iconButton("x", "Back to config (Esc)", () => select(null), { size: 14 }),
+        );
+        const body = h("div", { class: "settings-panel__body" });
+
+        if (!schema) {
+            body.append(h("p", { class: "panel-hint", text: `There's no form for widget type "${widget.type}". Use Edit YAML instead.` }));
+        } else {
+            const shared = schema.fields.filter(f => SHARED_FIELDS.includes(f.key));
+            const own = schema.fields.filter(f => !SHARED_FIELDS.includes(f.key) && f.kind !== "widgets");
+            const isComplex = f => ["list", "object", "yaml"].includes(f.kind);
+
+            body.append(section("General", shared.map(f => fieldControl(f, widget))));
+            const simple = own.filter(f => !isComplex(f));
+            if (simple.length) body.append(section(WIDGET_LABELS[widget.type] ?? humanize(widget.type), simple.map(f => fieldControl(f, widget))));
+            for (const field of own.filter(isComplex)) body.append(section(humanize(field.key), [fieldControl(field, widget, { bare: true })]));
+
+            const known = new Set(schema.fields.map(f => f.key).concat(["type", "widgets"]));
+            const unknown = (widget.keys ?? []).filter(k => !known.has(k));
+            if (unknown.length) {
+                body.append(section("Other keys", [
+                    h("p", { class: "panel-hint", text: "Keys this form doesn't know about. They're kept as they are." }),
+                    ...unknown.map(key => fieldControl({ key, kind: "yaml" }, widget)),
+                ]));
+            }
+        }
+
+        settings.replaceChildren(header, body);
+        return;
+    }
+
+    const header = h("div", { class: "settings-panel__header" }, h("span", { class: "settings-panel__title", text: "Config" }));
+    const body = h("div", { class: "settings-panel__body" });
+    const page = activePage();
+
+    if (page && !page.include && state.schema) {
+        body.append(section("Page", state.schema.page.map(f => fieldControl(f, page))));
+    }
+
+    if (state.model?.kind === "config" && state.schema) {
+        for (const key of SECTION_ORDER) {
+            const target = state.model.sections?.[key];
+            const fields = state.schema.sections[key];
+            if (!target || !fields) continue;
+            const controls = fields.map(f => key === "auth" && f.key === "users" ? usersControl(target) : fieldControl(f, target));
+            if (key === "editor") controls.unshift(h("p", { class: "panel-hint", text: "Turning the editor off takes effect after saving, and only editing the file directly turns it back on." }));
+            body.append(section(SECTION_LABELS[key], controls));
+        }
+        body.append(variablesSection());
+    }
+
+    if (!body.childElementCount) {
+        body.append(h("p", { class: "panel-hint", text: "Select a widget to edit it." }));
+    }
+
+    settings.replaceChildren(header, body);
+}
+
+function section(label, children) {
+    return h("section", { class: "panel-section" },
+        h("div", { class: "panel-section__header" }, h("span", { class: "section-label", text: label })),
+        h("div", { class: "panel-section__body" }, children),
+    );
+}
+
+function setKey(target, key, value) {
+    return apply([{ op: "set", path: target.path, changes: [{ key, value: value === undefined ? null : value }] }], { rerenderSettings: false });
+}
+
+function formRow(field, control) {
+    if (control.isToggle) return control.element;
+    return h("div", { class: "form-row" },
+        h("label", { class: "form-row__label", for: control.id, text: humanize(field.key) }),
+        control.element,
+        FIELD_HINTS[field.key] ? h("p", { class: "form-row__hint", text: FIELD_HINTS[field.key] }) : null,
+    );
+}
+
+// A control for one key of a mapping, applied as soon as it changes
+function fieldControl(field, target, { bare = false } = {}) {
+    const control = buildInput(field, target.values?.[field.key], target.yaml?.[field.key], next => setKey(target, field.key, next));
+    return bare ? control.element : formRow(field, control);
+}
+
+let inputCounter = 0;
+
+// Returns { element, id } and calls onChange with the new value, undefined
+// meaning the key should be removed
+function buildInput(field, value, yamlText, onChange) {
+    const id = "field-" + ++inputCounter;
     const isScalar = v => v === undefined || v === null || ["string", "number", "boolean"].includes(typeof v);
 
-    // values that don't match the expected shape (e.g. ${VAR} in a bool) are edited as text
-    if (field.kind === "bool" && (value === undefined || typeof value === "boolean")) {
-        const select = el("select", "editor-input");
-        select.id = id;
-        for (const [v, text] of [["", "default"], ["true", "true"], ["false", "false"]]) {
-            const option = el("option", "", text);
-            option.value = v;
-            select.append(option);
-        }
-        select.value = value === undefined ? "" : String(value);
-        return { element: select, read: () => select.value === "" ? undefined : select.value === "true" };
+    if (field.kind === "bool" && (value === undefined || value === null || typeof value === "boolean")) {
+        const toggle = h("button", { type: "button", class: "toggle", role: "switch", id, "aria-checked": String(value === true) });
+        const label = h("label", { class: "toggle-row", for: id }, h("span", { text: humanize(field.key) }), toggle);
+        toggle.addEventListener("click", e => {
+            e.preventDefault();
+            const next = toggle.getAttribute("aria-checked") !== "true";
+            toggle.setAttribute("aria-checked", String(next));
+            // like the old editor, off removes the key, unless it was explicitly false
+            onChange(next ? true : (value === false ? false : undefined));
+        });
+        return { element: label, id, isToggle: true };
     }
 
-    if (field.kind === "strings" && (value === undefined || Array.isArray(value) && value.every(v => typeof v !== "object"))) {
-        const area = el("textarea", "editor-input editor-input-multiline");
-        area.id = id;
-        area.rows = Math.max(2, (value?.length ?? 0) + 1);
-        area.placeholder = "One per line";
-        area.value = (value ?? []).join("\n");
-        return {
-            element: area,
-            read: () => {
-                const items = area.value.split("\n").map(s => s.trim()).filter(Boolean);
-                return items.length ? items : undefined;
-            },
-        };
+    if (field.kind === "strings" && (value === undefined || value === null || (Array.isArray(value) && value.every(v => !v || typeof v !== "object")))) {
+        return stringListInput(id, value ?? [], field, onChange);
     }
 
-    if (field.kind === "list" && depth < 3 && (value === undefined || Array.isArray(value) && value.every(v => v && typeof v === "object" && !Array.isArray(v)))) {
-        return buildListInput(field, value ?? [], depth);
+    if (field.kind === "list" && (value === undefined || value === null || (Array.isArray(value) && value.every(v => v && typeof v === "object" && !Array.isArray(v))))) {
+        return objectListInput(id, field, value ?? [], onChange);
     }
 
-    if (field.kind === "object" && depth < 3 && (value === undefined || value && typeof value === "object" && !Array.isArray(value))) {
-        const nested = buildFields(field.fields, value ?? {}, null, depth + 1);
-        nested.element.classList.add("editor-nested");
-        return { element: nested.element, read: () => {
-            const v = nested.read();
-            return Object.keys(v).length ? v : undefined;
-        }};
+    if (field.kind === "object" && (value === undefined || value === null || (typeof value === "object" && !Array.isArray(value)))) {
+        const current = { ...(value ?? {}) };
+        const rows = field.fields.map(sub => formRow(sub, buildInput(sub, current[sub.key], null, next => {
+            if (next === undefined) delete current[sub.key]; else current[sub.key] = next;
+            onChange(Object.keys(current).length ? orderLike(current, field.fields) : undefined);
+        })));
+        return { element: h("div", { class: "item-card", id }, rows), id };
     }
 
-    if (!isScalar(value) || ["yaml", "list", "object"].includes(field.kind)) {
-        const area = el("textarea", "editor-input editor-input-multiline editor-input-code");
-        area.id = id;
-        area.value = yamlText ?? (isScalar(value) && value !== undefined && value !== null ? String(value) : "");
-        area.rows = Math.min(12, Math.max(2, area.value.split("\n").length + 1));
-        area.placeholder = "YAML";
-        return { element: area, read: () => area.value.trim() === "" ? undefined : { $yaml: area.value } };
+    if (!isScalar(value) || ["yaml", "list", "object", "strings"].includes(field.kind)) {
+        const area = h("textarea", { class: "app-textarea app-textarea--code", id, spellcheck: "false", placeholder: "YAML" });
+        area.value = yamlText ?? (value === undefined || value === null ? "" : String(value));
+        area.rows = Math.min(14, Math.max(3, area.value.split("\n").length + 1));
+        area.addEventListener("change", () => onChange(area.value.trim() === "" ? undefined : { $yaml: area.value }));
+        return { element: area, id };
     }
 
-    const multiline = field.kind === "text" || (typeof value === "string" && value.includes("\n"));
-    const input = el(multiline ? "textarea" : "input", "editor-input" + (multiline ? " editor-input-multiline editor-input-code" : ""));
-    input.id = id;
-    if (multiline) input.rows = Math.min(16, Math.max(3, String(value ?? "").split("\n").length + 1));
-    input.value = value === undefined || value === null ? "" : String(value);
-    input.placeholder = { duration: "e.g. 30m, 1h", color: "e.g. 10 70 50 (hue saturation lightness)" }[field.kind] ?? "";
+    const stringValue = value === undefined || value === null ? "" : String(value);
 
+    if (field.options?.length && !OPEN_OPTION_FIELDS.has(field.key) && (stringValue === "" || field.options.includes(stringValue))) {
+        const selectEl = h("select", { class: "app-select", id },
+            h("option", { value: "", text: "Default" }),
+            field.options.map(o => h("option", { value: o, text: o, selected: o === stringValue })),
+        );
+        selectEl.addEventListener("change", () => onChange(selectEl.value || undefined));
+        return { element: selectEl, id };
+    }
+
+    const multiline = field.kind === "text" || stringValue.includes("\n");
+    const input = multiline
+        ? h("textarea", { class: "app-textarea app-textarea--code", id, spellcheck: "false" })
+        : h("input", { class: "app-input", id, type: "text", inputmode: field.kind === "number" ? "decimal" : null, autocomplete: "off" });
+    input.value = stringValue;
+    if (multiline) input.rows = Math.min(16, Math.max(4, stringValue.split("\n").length + 1));
+
+    const placeholders = { duration: "e.g. 1h", color: "e.g. 240 8 9" };
+    if (placeholders[field.kind]) input.placeholder = placeholders[field.kind];
+
+    let element = input;
     if (field.options?.length) {
-        const list = el("datalist");
-        list.id = id + "-options";
-        for (const option of field.options) {
-            const o = el("option");
-            o.value = option;
-            list.append(o);
-        }
+        const list = h("datalist", { id: id + "-options" }, field.options.map(o => h("option", { value: o })));
         input.setAttribute("list", list.id);
-        const wrapper = el("div");
-        wrapper.append(input, list);
-        return { element: wrapper, read: () => readScalar(field, input.value) };
+        element = h("div", {}, input, list);
     }
 
-    return { element: input, read: () => readScalar(field, input.value) };
+    input.addEventListener("change", () => onChange(readScalar(field, input.value)));
+    return { element, id };
 }
 
 function readScalar(field, raw) {
@@ -414,104 +854,269 @@ function readScalar(field, raw) {
     return raw;
 }
 
-function buildListInput(field, items, depth) {
-    const container = el("div", "editor-list");
-    const rows = [];
-
-    const addRow = (item) => {
-        const row = el("div", "editor-list-item editor-nested");
-        const nested = buildFields(field.fields, item, null, depth + 1);
-        const remove = el("button", "editor-button editor-button-small", "Remove");
-        remove.type = "button";
-        const entry = { row, nested };
-        remove.addEventListener("click", () => {
-            rows.splice(rows.indexOf(entry), 1);
-            row.remove();
-        });
-        row.append(nested.element, remove);
-        rows.push(entry);
-        container.insertBefore(row, addButton);
-    };
-
-    const addButton = el("button", "editor-button editor-button-small", "Add " + field.key.replace(/s$/, ""));
-    addButton.type = "button";
-    addButton.addEventListener("click", () => addRow({}));
-    container.append(addButton);
-    items.forEach(addRow);
-
-    return {
-        element: container,
-        read: () => {
-            const values = rows.map(r => r.nested.read()).filter(v => Object.keys(v).length);
-            return values.length ? values : undefined;
-        },
-    };
+function orderLike(object, fields) {
+    const order = fields.map(f => f.key);
+    return Object.fromEntries(Object.entries(object).sort(([a], [b]) => {
+        const ia = order.indexOf(a), ib = order.indexOf(b);
+        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    }));
 }
 
-function renderForm(entry) {
-    const fields = state.schema?.[entry.type];
-    if (!fields) {
-        formEl.replaceChildren(el("p", "color-subdue", `No form for widget type "${entry.type}", edit it as YAML.`));
-        return;
-    }
-
-    const heading = el("div", "editor-form-heading");
-    heading.append(el("h2", "size-h3 color-highlight", entry.type), el("div", "size-h6 color-subdue", entry.context.join(" / ") + ` (line ${entry.line})`));
-
-    const form = buildFields(fields, entry.values, entry.yaml, 0);
-    const known = new Set(fields.map(f => f.key));
-    const unknown = (entry.keys ?? []).filter(k => k !== "type" && !known.has(k));
-
-    const apply = el("button", "editor-button editor-button-primary", "Apply to file");
-    apply.type = "button";
-    apply.addEventListener("click", () => applyForm(entry, fields, form));
-
-    const footer = el("div", "editor-form-footer flex items-center gap-15 flex-wrap");
-    footer.append(apply);
-    if (unknown.length) footer.append(el("span", "color-subdue", "Kept as is, edit in YAML: " + unknown.join(", ")));
-
-    formEl.replaceChildren(heading, form.element, footer);
+function swap(values, a, b) {
+    [values[a], values[b]] = [values[b], values[a]];
 }
 
-async function applyForm(entry, fields, form) {
-    const current = form.read();
-    const changes = [];
+function stringListInput(id, items, field, onChange) {
+    const values = items.map(v => (v === null || v === undefined ? "" : String(v)));
+    const container = h("div", { class: "repeatable-list", id });
+    const label = singular(field.key);
 
-    for (const field of fields) {
-        if (field.kind === "widgets") continue;
-        const next = current[field.key];
-        const isYAML = next && typeof next === "object" && "$yaml" in next;
-        const previous = isYAML ? entry.yaml?.[field.key] ?? entry.values?.[field.key] : entry.values?.[field.key];
-        const nextComparable = isYAML ? next.$yaml : next;
+    const emit = () => {
+        const clean = values.map(v => v.trim()).filter(Boolean);
+        onChange(clean.length ? clean : undefined);
+    };
 
-        if (JSON.stringify(nextComparable) === JSON.stringify(previous)) continue;
-        if (isYAML && typeof previous === "string" && previous.trim() === next.$yaml.trim()) continue;
-        if (next === undefined && !(entry.keys ?? []).includes(field.key)) continue;
+    const render = () => {
+        container.replaceChildren(
+            ...values.map((item, i) => {
+                const input = h("input", { class: "app-input", value: item, "aria-label": `${label} ${i + 1}` });
+                input.addEventListener("change", () => { values[i] = input.value; emit(); });
+                return h("div", { class: "repeatable-list__row" },
+                    h("div", { class: "reorder-btns" },
+                        iconButton("chevron-up", "Move up", () => { swap(values, i, i - 1); render(); emit(); }, { disabled: i === 0, size: 11 }),
+                        iconButton("chevron-down", "Move down", () => { swap(values, i, i + 1); render(); emit(); }, { disabled: i === values.length - 1, size: 11 }),
+                    ),
+                    input,
+                    iconButton("trash-2", "Remove", () => { values.splice(i, 1); render(); emit(); }, { cls: "icon-btn action-btn--delete" }),
+                );
+            }),
+            h("button", { type: "button", class: "add-row", onClick: () => {
+                values.push("");
+                render();
+                container.querySelectorAll("input")[values.length - 1]?.focus();
+            } }, h("span", { icon: "plus", iconSize: 13 }), `Add ${label.toLowerCase()}`),
+        );
+    };
 
-        changes.push({ key: field.key, value: next ?? null });
-    }
-
-    if (changes.length === 0) {
-        setStatus("info", "No changes to apply.");
-        return;
-    }
-
-    const result = await postJSON(`${API}/edit-widget`, { contents: currentContents(), path: entry.path, changes });
-    if (!result.ok) {
-        setStatus("error", describeError(result.body));
-        return;
-    }
-
-    state.edits.set(state.active, result.body.contents);
-    textarea.value = result.body.contents;
-    setStatus("info", `Applied ${changes.length} change(s) to ${state.active}. Validate or save when ready.`);
     render();
-    refreshOutline();
+    return { element: container, id };
 }
 
-viewButtons.forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
+function objectListInput(id, field, items, onChange) {
+    const values = items.map(item => ({ ...item }));
+    const container = h("div", { class: "item-list", id });
+    const label = singular(field.key);
 
-validateButton.addEventListener("click", validate);
+    const emit = () => {
+        const clean = values.map(v => orderLike(v, field.fields)).filter(v => Object.keys(v).length);
+        onChange(clean.length ? clean : undefined);
+    };
+
+    const render = () => {
+        container.replaceChildren(
+            ...values.map((item, i) => h("div", { class: "item-card" },
+                h("div", { class: "item-card__header" },
+                    h("span", { class: "item-card__index", text: `${label} ${i + 1}` }),
+                    h("div", { class: "item-card__actions" },
+                        iconButton("chevron-up", "Move up", () => { swap(values, i, i - 1); render(); emit(); }, { disabled: i === 0 }),
+                        iconButton("chevron-down", "Move down", () => { swap(values, i, i + 1); render(); emit(); }, { disabled: i === values.length - 1 }),
+                        iconButton("trash-2", "Remove", () => { values.splice(i, 1); render(); emit(); }, { cls: "icon-btn action-btn--delete" }),
+                    ),
+                ),
+                field.fields.map(sub => formRow(sub, buildInput(sub, item[sub.key], null, next => {
+                    if (next === undefined) delete item[sub.key]; else item[sub.key] = next;
+                    emit();
+                }))),
+            )),
+            h("button", { type: "button", class: "add-row", onClick: () => { values.push({}); render(); } },
+                h("span", { icon: "plus", iconSize: 13 }), `Add ${label.toLowerCase()}`),
+        );
+    };
+
+    render();
+    return { element: container, id };
+}
+
+function usersControl(target) {
+    const users = target.values?.users && typeof target.values.users === "object" ? target.values.users : {};
+    const rows = Object.entries(users).map(([name, user]) => ({ name, ...(user ?? {}) }));
+    const container = h("div", { class: "item-list" });
+
+    const emit = () => {
+        const out = {};
+        for (const row of rows) {
+            const name = row.name.trim();
+            if (!name) continue;
+            const { name: _, ...rest } = row;
+            const fields = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== ""));
+            out[name] = orderLike(fields, [{ key: "password" }, { key: "password-hash" }, { key: "admin" }]);
+        }
+        setKey(target, "users", Object.keys(out).length ? out : undefined);
+    };
+
+    const render = () => {
+        container.replaceChildren(
+            h("span", { class: "form-row__label", text: "Users" }),
+            ...rows.map((row, i) => {
+                const hashed = "password-hash" in row;
+                const name = h("input", { class: "app-input user-row__name", value: row.name, placeholder: "username", "aria-label": "Username" });
+                name.addEventListener("change", () => { row.name = name.value; emit(); });
+                const password = h("input", {
+                    class: "app-input", type: hashed ? "text" : "password", placeholder: hashed ? "password-hash" : "password",
+                    value: String((hashed ? row["password-hash"] : row.password) ?? ""), "aria-label": hashed ? "Password hash" : "Password", autocomplete: "new-password",
+                });
+                password.addEventListener("change", () => { row[hashed ? "password-hash" : "password"] = password.value; emit(); });
+                return h("div", { class: "user-row" },
+                    name,
+                    password,
+                    h("button", {
+                        type: "button", class: "chip-toggle", "aria-pressed": String(row.admin === true), title: "Admins can use the editor", text: "Admin",
+                        onClick: () => { row.admin = row.admin ? undefined : true; render(); emit(); },
+                    }),
+                    iconButton("trash-2", "Remove user", () => {
+                        if (!confirm(`Remove the user "${row.name}"?`)) return;
+                        rows.splice(i, 1);
+                        render();
+                        emit();
+                    }, { cls: "icon-btn action-btn--delete" }),
+                );
+            }),
+            h("p", { class: "form-row__hint" }, "Prefer storing hashes, generated with ", h("code", { text: "glance password:hash" }), "."),
+            h("button", { type: "button", class: "add-row", onClick: () => { rows.push({ name: "", password: "" }); render(); } },
+                h("span", { icon: "plus", iconSize: 13 }), "Add user"),
+        );
+    };
+
+    render();
+    return container;
+}
+
+function variablesSection() {
+    const list = h("div", { class: "var-list" });
+    const render = () => {
+        if (!state.variables) {
+            list.replaceChildren(h("p", { class: "panel-hint", text: "Loading…" }));
+            return;
+        }
+        if (!state.variables.length) {
+            list.replaceChildren(h("p", { class: "panel-hint" }, "None used. Reference one anywhere with ", h("code", { text: "${NAME}" }), "."));
+            return;
+        }
+        list.replaceChildren(...state.variables.map(v => h("div", { class: "var-row" + (v.set ? "" : " var-row--unset") },
+            h("span", { class: "var-row__dot" }),
+            h("span", { text: v.name }),
+            h("span", { class: "var-row__type", text: (v.type === "env" ? "" : v.type + ", ") + (v.set ? "set" : "not set") }),
+        )));
+    };
+    render();
+    if (!state.variables) {
+        api("GET", "/variables").then(result => {
+            state.variables = result.ok ? result.body.variables : [];
+            render();
+        });
+    }
+    return section("Environment variables", [
+        h("p", { class: "panel-hint", text: "Variables your config references and whether Glance can resolve them. Values are never shown." }),
+        list,
+    ]);
+}
+
+//
+// Validate and save
+//
+
+async function validate() {
+    await state.queue;
+    const files = changedFiles();
+    const body = files.length ? { files } : { files: [{ path: state.active, contents: currentContents(), hash: activeFile()?.hash }] };
+    const result = await api("POST", "/validate", body);
+    toast(result.ok ? "ok" : "error", result.ok ? "Config is valid." : describeError(result.body));
+}
+
+async function waitForReload() {
+    const deadline = Date.now() + 15000;
+    await new Promise(r => setTimeout(r, 800));
+    while (Date.now() < deadline) {
+        try {
+            const response = await fetch(pageData.baseURL + "/api/healthz", { cache: "no-store" });
+            if (response.ok) return true;
+        } catch {}
+        await new Promise(r => setTimeout(r, 500));
+    }
+    return false;
+}
+
+async function save() {
+    await state.queue;
+    const files = changedFiles();
+    if (!files.length) return;
+
+    state.busy = true;
+    renderChrome();
+    toast("info", "Saving…", true);
+
+    const result = await api("PUT", "/config", { files });
+    if (!result.ok) {
+        state.busy = false;
+        renderChrome();
+        toast("error", describeError(result.body));
+        return;
+    }
+
+    let message = ["ok", "Saved and reloaded."];
+    if (result.body.reload === "restart-required") {
+        message = ["info", "Saved. File watching isn't available, so restart Glance to apply the changes."];
+    } else {
+        toast("info", "Saved. Reloading…", true);
+        if (!(await waitForReload())) message = ["error", "Saved, but Glance didn't come back within 15 seconds. Check its logs."];
+    }
+
+    state.busy = false;
+    state.variables = null;
+    await loadFiles({ keepActive: true });
+    toast(...message);
+}
+
+async function revert() {
+    if (!confirm("Discard all unsaved changes?")) return;
+    await state.queue;
+    await loadFiles({ keepActive: true });
+    toast("info", "Changes discarded.");
+}
+
+//
+// Wiring
+//
+
+function renderAll() {
+    renderChrome();
+    renderSidebar();
+    renderCanvas();
+    renderSettings();
+}
+
 saveButton.addEventListener("click", save);
+validateButton.addEventListener("click", validate);
+revertButton.addEventListener("click", revert);
+yamlButton.addEventListener("click", openYamlModal);
+fileSelect.addEventListener("change", () => openFile(fileSelect.value));
 
-load();
+document.addEventListener("keydown", e => {
+    if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        if (!saveButton.disabled) save();
+    } else if (e.key === "Escape" && state.selected && !modalRoot.childElementCount) {
+        select(null);
+    }
+});
+
+window.addEventListener("beforeunload", e => {
+    if (changedFiles().length > 0) e.preventDefault();
+});
+
+(async () => {
+    const schema = await api("GET", "/schema");
+    if (schema.ok) state.schema = schema.body;
+    else toast("error", describeError(schema.body), true);
+    await loadFiles();
+})();

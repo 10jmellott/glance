@@ -282,7 +282,8 @@ func (a *application) resolveUserDefinedAssetPath(path string) string {
 }
 
 type templateRequestData struct {
-	Theme *themeProperties
+	Theme   *themeProperties
+	CanEdit bool
 }
 
 type templateData struct {
@@ -292,6 +293,8 @@ type templateData struct {
 }
 
 func (a *application) populateTemplateRequestData(data *templateRequestData, r *http.Request) {
+	data.CanEdit = a.canUseEditor(r)
+
 	theme := &a.Config.Theme.themeProperties
 
 	if !a.Config.Theme.DisablePicker {
