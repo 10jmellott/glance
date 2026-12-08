@@ -61,7 +61,7 @@ type editorErrorResponse struct {
 	Path  string `json:"path,omitempty"`
 }
 
-var editorPageTemplate = mustParseTemplate("editor.html", "document.html")
+var editorPageTemplate = mustParseTemplate("editor.html")
 
 func (a *application) registerEditorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /"+editorPageSlug, a.handleEditorPageRequest)
@@ -69,8 +69,9 @@ func (a *application) registerEditorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/editor/validate", a.handleEditorValidateRequest)
 	mux.HandleFunc("PUT /api/editor/config", a.handleEditorSaveRequest)
 	mux.HandleFunc("GET /api/editor/schema", a.handleEditorSchemaRequest)
-	mux.HandleFunc("POST /api/editor/outline", a.handleEditorOutlineRequest)
-	mux.HandleFunc("POST /api/editor/edit-widget", a.handleEditorWidgetEditRequest)
+	mux.HandleFunc("POST /api/editor/model", a.handleEditorModelRequest)
+	mux.HandleFunc("POST /api/editor/apply", a.handleEditorApplyRequest)
+	mux.HandleFunc("GET /api/editor/variables", a.handleEditorVariablesRequest)
 }
 
 // Returns true if the request may use the editor, otherwise writes an error response
@@ -125,6 +126,25 @@ func (a *application) handleEditorPageRequest(w http.ResponseWriter, r *http.Req
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Write(responseBytes.Bytes())
+}
+
+// Whether to show the editor button, the editor's own routes still check access on every request
+func (a *application) canUseEditor(r *http.Request) bool {
+	if !a.Config.Editor.Enabled {
+		return false
+	}
+
+	if !a.RequiresAuth {
+		return a.Config.Editor.AllowUnauthenticated
+	}
+
+	username, _, ok := a.sessionUsername(r)
+	if !ok {
+		return false
+	}
+
+	user := a.Config.Auth.Users[username]
+	return user != nil && user.Admin
 }
 
 // Mutating requests must carry a custom header. Browsers won't send one

@@ -55,23 +55,25 @@ type editorWidgetSchema struct {
 // suggestions, the form still accepts any value since many fields also take
 // custom ones (e.g. a search engine URL).
 var editorFieldOptions = map[string][]string{
-	"*.hour-format":              {"12h", "24h"},
-	"weather.units":              {"metric", "imperial"},
-	"search.search-engine":       sortedMapKeys(searchEngines),
-	"search.target":              {"_blank", "_self", "_parent", "_top"},
-	"bookmarks.groups.target":    {"_blank", "_self", "_parent", "_top"},
-	"videos.style":               {"horizontal-cards", "grid-cards", "vertical-list"},
-	"rss.style":                  {"vertical-list", "detailed-list", "horizontal-cards", "horizontal-cards-2"},
-	"reddit.style":               {"vertical-list", "horizontal-cards", "vertical-cards"},
-	"reddit.sort-by":             {"hot", "new", "top", "rising"},
-	"reddit.top-period":          {"hour", "day", "week", "month", "year", "all"},
-	"hacker-news.sort-by":        {"top", "new", "best"},
-	"monitor.style":              {"compact"},
-	"markets.sort-by":            {"change", "absolute-change"},
-	"twitch-channels.sort-by":    {"viewers", "live"},
-	"dns-stats.service":          {"adguard", "pihole", "pihole-v6", "technitium"},
-	"lobsters.sort-by":           {"hot", "new"},
-	"calendar.first-day-of-week": {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"},
+	"*.hour-format":                 {"12h", "24h"},
+	"weather.units":                 {"metric", "imperial"},
+	"search.search-engine":          sortedMapKeys(searchEngines),
+	"search.target":                 {"_blank", "_self", "_parent", "_top"},
+	"bookmarks.groups.target":       {"_blank", "_self", "_parent", "_top"},
+	"videos.style":                  {"horizontal-cards", "grid-cards", "vertical-list"},
+	"rss.style":                     {"vertical-list", "detailed-list", "horizontal-cards", "horizontal-cards-2"},
+	"reddit.style":                  {"vertical-list", "horizontal-cards", "vertical-cards"},
+	"reddit.sort-by":                {"hot", "new", "top", "rising"},
+	"reddit.top-period":             {"hour", "day", "week", "month", "year", "all"},
+	"hacker-news.sort-by":           {"top", "new", "best"},
+	"monitor.style":                 {"compact"},
+	"markets.sort-by":               {"change", "absolute-change"},
+	"twitch-channels.sort-by":       {"viewers", "live"},
+	"dns-stats.service":             {"adguard", "pihole", "pihole-v6", "technitium"},
+	"lobsters.sort-by":              {"hot", "new"},
+	"calendar.first-day-of-week":    {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"},
+	"page.width":                    {"default", "wide", "slim"},
+	"page.desktop-navigation-width": {"default", "wide", "slim"},
 }
 
 var editorTextFields = []string{"*.template", "html.source", "custom-api.template"}
@@ -86,6 +88,37 @@ var (
 )
 
 var editorSchemaOnce = sync.OnceValue(buildEditorSchema)
+
+type editorSchema struct {
+	Widgets  []editorWidgetSchema     `json:"widgets"`
+	Page     []editorField            `json:"page"`
+	Sections map[string][]editorField `json:"sections"`
+}
+
+var editorFullSchemaOnce = sync.OnceValue(func() editorSchema {
+	schema := editorSchema{
+		Widgets:  editorSchemaOnce(),
+		Sections: map[string][]editorField{},
+	}
+
+	for _, field := range editorFieldsOf(reflect.TypeFor[page](), "page", "") {
+		if field.Key != "columns" && field.Key != "head-widgets" {
+			schema.Page = append(schema.Page, field)
+		}
+	}
+
+	configType := reflect.TypeFor[config]()
+	for i := range configType.NumField() {
+		field := configType.Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		if !slices.Contains(editorSectionKeys, name) {
+			continue
+		}
+		schema.Sections[name] = editorFieldsOf(field.Type, name, "")
+	}
+
+	return schema
+})
 
 func buildEditorSchema() []editorWidgetSchema {
 	schemas := make([]editorWidgetSchema, 0, len(editorWidgetTypes))
@@ -240,7 +273,5 @@ func (a *application) handleEditorSchemaRequest(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	writeEditorJSON(w, http.StatusOK, struct {
-		Widgets []editorWidgetSchema `json:"widgets"`
-	}{editorSchemaOnce()})
+	writeEditorJSON(w, http.StatusOK, editorFullSchemaOnce())
 }

@@ -6,37 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
-// The form view edits one widget at a time. Instead of re-serializing the whole
-// file, which would drop blank lines and reformat everything, the edited widget
-// is re-encoded on its own and spliced back into the original text, so the rest
-// of the file stays byte for byte the same.
-
-type editorOutlineEntry struct {
-	Path    []any          `json:"path"`
-	Type    string         `json:"type,omitempty"`
-	Include string         `json:"include,omitempty"`
-	Context []string       `json:"context"`
-	Line    int            `json:"line"`
-	Keys    []string       `json:"keys,omitempty"`
-	Values  map[string]any `json:"values,omitempty"`
-	// YAML text of every non-scalar value, for fields edited as YAML
-	YAML map[string]string `json:"yaml,omitempty"`
-}
+// YAML helpers shared by the editor's model and operations
 
 type editorDocumentRequest struct {
 	Contents string `json:"contents"`
-}
-
-type editorWidgetEditRequest struct {
-	Contents string            `json:"contents"`
-	Path     []any             `json:"path"`
-	Changes  []editorKeyChange `json:"changes"`
 }
 
 type editorKeyChange struct {
@@ -57,221 +35,6 @@ func parseEditorDocument(contents string) (*yaml.Node, error) {
 	}
 
 	return doc.Content[0], nil
-}
-
-func buildEditorOutline(contents string) ([]editorOutlineEntry, error) {
-	root, err := parseEditorDocument(contents)
-	if err != nil {
-		return nil, err
-	}
-
-	entries := []editorOutlineEntry{}
-
-	var walk func(node *yaml.Node, path []any, context []string, inWidgetList bool)
-	walk = func(node *yaml.Node, path []any, context []string, inWidgetList bool) {
-		switch node.Kind {
-		case yaml.MappingNode:
-			if include, ok := mappingIncludeValue(node); ok && inWidgetList {
-				entries = append(entries, editorOutlineEntry{
-					Path: clonePath(path), Include: include, Context: context, Line: node.Line,
-				})
-				return
-			}
-
-			widgetType := mappingScalar(node, "type")
-			isWidget := inWidgetList && widgetType != ""
-
-			if isWidget {
-				entries = append(entries, outlineWidgetEntry(node, path, context, widgetType))
-				label := widgetType
-				if title := mappingScalar(node, "title"); title != "" {
-					label = title
-				}
-				context = append(clonePathStrings(context), label)
-			}
-
-			if name := mappingScalar(node, "name"); name != "" && !isWidget {
-				context = append(clonePathStrings(context), name)
-			}
-
-			for i := 0; i+1 < len(node.Content); i += 2 {
-				key := node.Content[i].Value
-				childContext := context
-				if key == "head-widgets" {
-					childContext = append(clonePathStrings(context), "Head widgets")
-				}
-				walk(node.Content[i+1], append(path, key), childContext, key == "widgets" || key == "head-widgets")
-			}
-		case yaml.SequenceNode:
-			for i, item := range node.Content {
-				childContext := context
-				if len(path) > 0 && path[len(path)-1] == "columns" {
-					childContext = append(clonePathStrings(context), fmt.Sprintf("Column %d", i+1))
-				}
-
-				if item.Kind == yaml.ScalarNode && strings.HasPrefix(item.Tag, "!include") && inWidgetList {
-					entries = append(entries, editorOutlineEntry{
-						Path: clonePath(append(path, i)), Include: item.Value, Context: childContext, Line: item.Line,
-					})
-					continue
-				}
-
-				walk(item, append(path, i), childContext, inWidgetList)
-			}
-		}
-	}
-
-	// an included file can be a bare list of widgets
-	walk(root, []any{}, []string{}, root.Kind == yaml.SequenceNode)
-
-	return entries, nil
-}
-
-func outlineWidgetEntry(node *yaml.Node, path []any, context []string, widgetType string) editorOutlineEntry {
-	entry := editorOutlineEntry{
-		Path:    clonePath(path),
-		Type:    widgetType,
-		Context: context,
-		Line:    node.Line,
-		Values:  map[string]any{},
-		YAML:    map[string]string{},
-	}
-
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		key, value := node.Content[i].Value, node.Content[i+1]
-		entry.Keys = append(entry.Keys, key)
-
-		var decoded any
-		if err := value.Decode(&decoded); err == nil {
-			entry.Values[key] = jsonSafe(decoded)
-		}
-
-		if value.Kind != yaml.ScalarNode {
-			if text, err := encodeYAMLNode(value, 2); err == nil {
-				entry.YAML[key] = text
-			}
-		}
-	}
-
-	return entry
-}
-
-func applyEditorWidgetEdit(contents string, path []any, changes []editorKeyChange) (string, error) {
-	root, err := parseEditorDocument(contents)
-	if err != nil {
-		return "", err
-	}
-
-	target, parent, err := resolveEditorPath(root, path)
-	if err != nil {
-		return "", err
-	}
-
-	if target.Kind != yaml.MappingNode || parent == nil || parent.Kind != yaml.SequenceNode {
-		return "", errors.New("path does not point to a widget")
-	}
-
-	indent := detectYAMLIndent(root)
-
-	for _, change := range changes {
-		if change.Key == "" || change.Key == "type" {
-			return "", fmt.Errorf("key %q can't be changed", change.Key)
-		}
-
-		if change.Value.isNull() {
-			deleteMappingKey(target, change.Key)
-			continue
-		}
-
-		newValue, err := change.Value.toYAMLNode()
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", change.Key, err)
-		}
-
-		setMappingKey(target, change.Key, newValue)
-	}
-
-	return spliceEditedMapping(contents, target, indent)
-}
-
-func spliceEditedMapping(contents string, node *yaml.Node, indent int) (string, error) {
-	lines := strings.Split(contents, "\n")
-	start := node.Line - 1
-	if start < 0 || start >= len(lines) {
-		return "", errors.New("widget position is out of range")
-	}
-
-	prefixEnd := node.Column - 1
-	startLine := lines[start]
-	if prefixEnd > len(startLine) || !strings.Contains(startLine[:prefixEnd], "-") {
-		return "", errors.New("this widget's layout isn't supported by the form, edit it as YAML")
-	}
-
-	prefix := startLine[:prefixEnd]
-	dashColumn := strings.Index(prefix, "-")
-
-	end := start + 1
-	for end < len(lines) {
-		line := lines[end]
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && leadingSpaces(line) <= dashColumn {
-			break
-		}
-		end++
-	}
-
-	// trailing blank lines and comments are left where they are, they're as
-	// likely to describe whatever comes next
-	for end > start+1 {
-		trimmed := strings.TrimSpace(lines[end-1])
-		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
-			break
-		}
-		end--
-	}
-
-	// yaml attaches comments around the widget (above it, or trailing ones that
-	// were left in place) to nodes inside it. Only keep comments that are
-	// actually inside the replaced lines, or they'd end up duplicated.
-	node.HeadComment = ""
-	node.FootComment = ""
-	keepCommentsFromLines(node, lines[start:end])
-
-	encoded, err := encodeYAMLNode(node, indent)
-	if err != nil {
-		return "", err
-	}
-
-	encodedLines := strings.Split(strings.TrimRight(encoded, "\n"), "\n")
-	encodedLines = trimCommentLines(encodedLines)
-	if len(encodedLines) == 0 {
-		return "", errors.New("widget became empty")
-	}
-
-	childIndent := strings.Repeat(" ", node.Column-1)
-	replacement := make([]string, len(encodedLines))
-	for i, line := range encodedLines {
-		switch {
-		case i == 0:
-			replacement[i] = prefix + line
-		case line == "":
-			replacement[i] = ""
-		default:
-			replacement[i] = childIndent + line
-		}
-	}
-
-	result := make([]string, 0, len(lines)-(end-start)+len(replacement))
-	result = append(result, lines[:start]...)
-	result = append(result, replacement...)
-	result = append(result, lines[end:]...)
-
-	output := strings.Join(result, "\n")
-	if _, err := parseEditorDocument(output); err != nil {
-		return "", fmt.Errorf("edit produced invalid YAML, edit it as YAML instead: %w", err)
-	}
-
-	return output, nil
 }
 
 func keepCommentsFromLines(node *yaml.Node, lines []string) {
@@ -392,34 +155,6 @@ func mappingIncludeValue(node *yaml.Node) (string, bool) {
 	return node.Content[1].Value, true
 }
 
-func deleteMappingKey(node *yaml.Node, key string) {
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == key {
-			node.Content = append(node.Content[:i], node.Content[i+2:]...)
-			return
-		}
-	}
-}
-
-func setMappingKey(node *yaml.Node, key string, value *yaml.Node) {
-	keyNode, existing := findMappingKey(node, key)
-	if existing == nil {
-		node.Content = append(node.Content,
-			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
-			value,
-		)
-		return
-	}
-
-	merged := mergeYAMLNode(existing, value)
-	for i := 1; i < len(node.Content); i += 2 {
-		if node.Content[i-1] == keyNode {
-			node.Content[i] = merged
-			return
-		}
-	}
-}
-
 // Applies next onto prev, keeping prev's comments, key order and scalar
 // styles wherever the shape didn't change
 func mergeYAMLNode(prev, next *yaml.Node) *yaml.Node {
@@ -449,7 +184,7 @@ func mergeYAMLNode(prev, next *yaml.Node) *yaml.Node {
 		return prev
 	case yaml.MappingNode:
 		result := &yaml.Node{
-			Kind: yaml.MappingNode, Tag: prev.Tag, Style: prev.Style,
+			Kind: yaml.MappingNode, Tag: prev.Tag, Style: collectionStyle(prev, next),
 			HeadComment: prev.HeadComment, LineComment: prev.LineComment, FootComment: prev.FootComment,
 		}
 		// existing keys keep their order, new ones go at the end
@@ -466,7 +201,7 @@ func mergeYAMLNode(prev, next *yaml.Node) *yaml.Node {
 		return result
 	case yaml.SequenceNode:
 		result := &yaml.Node{
-			Kind: yaml.SequenceNode, Tag: prev.Tag, Style: prev.Style,
+			Kind: yaml.SequenceNode, Tag: prev.Tag, Style: collectionStyle(prev, next),
 			HeadComment: prev.HeadComment, LineComment: prev.LineComment, FootComment: prev.FootComment,
 		}
 		for i, item := range next.Content {
@@ -480,6 +215,15 @@ func mergeYAMLNode(prev, next *yaml.Node) *yaml.Node {
 	}
 
 	return next
+}
+
+// An empty collection is usually written as [] or {}, which shouldn't turn
+// the filled one into a single-line flow collection
+func collectionStyle(prev, next *yaml.Node) yaml.Style {
+	if len(prev.Content) == 0 {
+		return next.Style
+	}
+	return prev.Style
 }
 
 func encodeYAMLNode(node *yaml.Node, indent int) (string, error) {
@@ -534,10 +278,6 @@ func leadingSpaces(line string) int {
 
 func clonePath(path []any) []any {
 	return append([]any{}, path...)
-}
-
-func clonePathStrings(s []string) []string {
-	return append([]string{}, s...)
 }
 
 // yaml decodes maps with any keys, which encoding/json can't handle
@@ -667,48 +407,4 @@ func yamlTextToNode(text string) (*yaml.Node, error) {
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}, nil
 	}
 	return doc.Content[0], nil
-}
-
-func (a *application) handleEditorOutlineRequest(w http.ResponseWriter, r *http.Request) {
-	if !a.checkEditorAccess(w, r) || !checkEditorWriteHeader(w, r) {
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, editorMaxRequestBytes)
-	var req editorDocumentRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeEditorError(w, http.StatusBadRequest, "invalid request body: "+err.Error(), "")
-		return
-	}
-
-	entries, err := buildEditorOutline(req.Contents)
-	if err != nil {
-		writeEditorError(w, http.StatusUnprocessableEntity, err.Error(), "")
-		return
-	}
-
-	writeEditorJSON(w, http.StatusOK, struct {
-		Entries []editorOutlineEntry `json:"entries"`
-	}{entries})
-}
-
-func (a *application) handleEditorWidgetEditRequest(w http.ResponseWriter, r *http.Request) {
-	if !a.checkEditorAccess(w, r) || !checkEditorWriteHeader(w, r) {
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, editorMaxRequestBytes)
-	var req editorWidgetEditRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeEditorError(w, http.StatusBadRequest, "invalid request body: "+err.Error(), "")
-		return
-	}
-
-	contents, err := applyEditorWidgetEdit(req.Contents, req.Path, req.Changes)
-	if err != nil {
-		writeEditorError(w, http.StatusUnprocessableEntity, err.Error(), "")
-		return
-	}
-
-	writeEditorJSON(w, http.StatusOK, editorDocumentRequest{Contents: contents})
 }
