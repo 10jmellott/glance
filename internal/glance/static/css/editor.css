@@ -105,3 +105,156 @@
     tab-size: 2;
     padding: var(--widget-content-vertical-padding) var(--widget-content-horizontal-padding);
 }
+
+.editor-view {
+    background: none;
+    border: 1px solid var(--color-separator);
+    border-radius: var(--border-radius);
+    color: var(--color-text-subdue);
+    font: inherit;
+    padding: 0.4rem 1rem;
+    cursor: pointer;
+}
+
+.editor-view[aria-pressed="true"] {
+    color: var(--color-text-highlight);
+    border-color: var(--color-primary);
+}
+
+.editor-form-view {
+    display: grid;
+    grid-template-columns: minmax(18rem, 1fr) 3fr;
+    gap: 1.5rem;
+    align-items: start;
+}
+
+.editor-form-view[hidden], .editor-frame[hidden] {
+    display: none;
+}
+
+@media (max-width: 900px) {
+    .editor-form-view {
+        grid-template-columns: 1fr;
+    }
+}
+
+.editor-outline {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    position: sticky;
+    top: 1rem;
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+}
+
+.editor-outline-label {
+    margin-bottom: 0.5rem;
+}
+
+.editor-outline-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
+    border-left: 2px solid transparent;
+    color: var(--color-text-paragraph);
+    font: inherit;
+    padding: 0.4rem 0.8rem;
+    cursor: pointer;
+}
+
+.editor-outline-item:hover {
+    color: var(--color-text-highlight);
+}
+
+.editor-outline-item[aria-current="true"] {
+    border-left-color: var(--color-primary);
+    color: var(--color-text-highlight);
+}
+
+.editor-form-heading {
+    margin-bottom: 2rem;
+}
+
+.editor-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 1.4rem;
+}
+
+.editor-field {
+    display: grid;
+    grid-template-columns: minmax(12rem, 1fr) 3fr;
+    gap: 1rem;
+    align-items: start;
+}
+
+@media (max-width: 600px) {
+    .editor-field {
+        grid-template-columns: 1fr;
+    }
+}
+
+.editor-field-label {
+    padding-top: 0.6rem;
+    color: var(--color-text-paragraph);
+    overflow-wrap: anywhere;
+}
+
+.editor-input {
+    width: 100%;
+    background: var(--color-widget-background-highlight);
+    border: 1px solid var(--color-separator);
+    border-radius: var(--border-radius);
+    color: var(--color-text-highlight);
+    font: inherit;
+    padding: 0.6rem 0.8rem;
+}
+
+.editor-input:focus {
+    outline: none;
+    border-color: var(--color-primary);
+}
+
+.editor-input-multiline {
+    resize: vertical;
+}
+
+.editor-input-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 1.25rem;
+    tab-size: 2;
+}
+
+.editor-nested {
+    border-left: 2px solid var(--color-separator);
+    padding-left: 1.2rem;
+}
+
+.editor-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1.2rem;
+}
+
+.editor-list-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+    align-items: flex-start;
+}
+
+.editor-list-item > .editor-fields {
+    width: 100%;
+}
+
+.editor-button-small {
+    padding: 0.3rem 0.9rem;
+    font-size: var(--font-size-h6);
+}
+
+.editor-form-footer {
+    margin-top: 2.5rem;
+}

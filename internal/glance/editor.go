@@ -68,6 +68,9 @@ func (a *application) registerEditorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/editor/config", a.handleEditorConfigRequest)
 	mux.HandleFunc("POST /api/editor/validate", a.handleEditorValidateRequest)
 	mux.HandleFunc("PUT /api/editor/config", a.handleEditorSaveRequest)
+	mux.HandleFunc("GET /api/editor/schema", a.handleEditorSchemaRequest)
+	mux.HandleFunc("POST /api/editor/outline", a.handleEditorOutlineRequest)
+	mux.HandleFunc("POST /api/editor/edit-widget", a.handleEditorWidgetEditRequest)
 }
 
 // Returns true if the request may use the editor, otherwise writes an error response

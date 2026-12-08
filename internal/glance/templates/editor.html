@@ -19,11 +19,22 @@
             </div>
         </div>
 
-        <div class="editor-files flex gap-10 flex-wrap" id="editor-files" role="tablist"></div>
+        <div class="flex items-center justify-between gap-15 flex-wrap">
+            <div class="editor-files flex gap-10 flex-wrap" id="editor-files" role="tablist"></div>
+            <div class="editor-views flex gap-5" role="group" aria-label="View">
+                <button class="editor-view" type="button" data-view="form" aria-pressed="false">Form</button>
+                <button class="editor-view" type="button" data-view="yaml" aria-pressed="true">YAML</button>
+            </div>
+        </div>
 
         <div class="editor-status" id="editor-status" role="status" aria-live="polite"></div>
 
-        <div class="widget-content-frame editor-frame">
+        <div class="editor-form-view" id="editor-form-view" hidden>
+            <nav class="editor-outline widget-content-frame" id="editor-outline" aria-label="Widgets"></nav>
+            <section class="editor-form widget-content-frame" id="editor-form"></section>
+        </div>
+
+        <div class="widget-content-frame editor-frame" id="editor-yaml-view">
             <textarea class="editor-textarea" id="editor-textarea" spellcheck="false" autocomplete="off" autocapitalize="off" disabled aria-label="File contents"></textarea>
         </div>
     </main>
