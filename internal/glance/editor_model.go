@@ -59,8 +59,6 @@ type editorWidget struct {
 	ChildrenPath []any           `json:"childrenPath,omitempty"`
 }
 
-var editorSectionKeys = []string{"server", "auth", "editor", "theme", "branding", "document"}
-
 func buildEditorModel(contents string) (*editorModel, error) {
 	root, err := parseEditorDocument(contents)
 	if err != nil {

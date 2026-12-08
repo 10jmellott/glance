@@ -847,12 +847,14 @@ input, select, textarea {
 }
 
 .user-row .app-input {
+    flex: 1 1 0;
+    min-width: 0;
     height: 28px;
     font-size: var(--text-sm);
 }
 
-.user-row__name {
-    flex: 0 0 34%;
+.user-row .user-row__name {
+    flex: 0 0 30%;
 }
 
 .chip-toggle {

@@ -17,74 +17,59 @@ import (
 
 var widgetIDCounter atomic.Uint64
 
+// Every widget type, by the name used in the config. The editor builds its
+// widget list and forms from this map, so a new widget only needs an entry here.
+var widgetConstructors = map[string]func() widget{
+	"calendar":          func() widget { return &calendarWidget{} },
+	"calendar-legacy":   func() widget { return &oldCalendarWidget{} },
+	"clock":             func() widget { return &clockWidget{} },
+	"weather":           func() widget { return &weatherWidget{} },
+	"bookmarks":         func() widget { return &bookmarksWidget{} },
+	"iframe":            func() widget { return &iframeWidget{} },
+	"html":              func() widget { return &htmlWidget{} },
+	"hacker-news":       func() widget { return &hackerNewsWidget{} },
+	"releases":          func() widget { return &releasesWidget{} },
+	"videos":            func() widget { return &videosWidget{} },
+	"markets":           func() widget { return &marketsWidget{} },
+	"reddit":            func() widget { return &redditWidget{} },
+	"rss":               func() widget { return &rssWidget{} },
+	"monitor":           func() widget { return &monitorWidget{} },
+	"twitch-top-games":  func() widget { return &twitchGamesWidget{} },
+	"twitch-channels":   func() widget { return &twitchChannelsWidget{} },
+	"lobsters":          func() widget { return &lobstersWidget{} },
+	"change-detection":  func() widget { return &changeDetectionWidget{} },
+	"repository":        func() widget { return &repositoryWidget{} },
+	"search":            func() widget { return &searchWidget{} },
+	"extension":         func() widget { return &extensionWidget{} },
+	"group":             func() widget { return &groupWidget{} },
+	"dns-stats":         func() widget { return &dnsStatsWidget{} },
+	"split-column":      func() widget { return &splitColumnWidget{} },
+	"custom-api":        func() widget { return &customAPIWidget{} },
+	"docker-containers": func() widget { return &dockerContainersWidget{} },
+	"server-stats":      func() widget { return &serverStatsWidget{} },
+	"to-do":             func() widget { return &todoWidget{} },
+}
+
+// Alternate names that are accepted in the config but not offered by the editor
+var widgetTypeAliases = map[string]string{
+	"stocks": "markets",
+}
+
 func newWidget(widgetType string) (widget, error) {
 	if widgetType == "" {
 		return nil, errors.New("widget 'type' property is empty or not specified")
 	}
 
-	var w widget
+	if canonical, ok := widgetTypeAliases[widgetType]; ok {
+		widgetType = canonical
+	}
 
-	switch widgetType {
-	case "calendar":
-		w = &calendarWidget{}
-	case "calendar-legacy":
-		w = &oldCalendarWidget{}
-	case "clock":
-		w = &clockWidget{}
-	case "weather":
-		w = &weatherWidget{}
-	case "bookmarks":
-		w = &bookmarksWidget{}
-	case "iframe":
-		w = &iframeWidget{}
-	case "html":
-		w = &htmlWidget{}
-	case "hacker-news":
-		w = &hackerNewsWidget{}
-	case "releases":
-		w = &releasesWidget{}
-	case "videos":
-		w = &videosWidget{}
-	case "markets", "stocks":
-		w = &marketsWidget{}
-	case "reddit":
-		w = &redditWidget{}
-	case "rss":
-		w = &rssWidget{}
-	case "monitor":
-		w = &monitorWidget{}
-	case "twitch-top-games":
-		w = &twitchGamesWidget{}
-	case "twitch-channels":
-		w = &twitchChannelsWidget{}
-	case "lobsters":
-		w = &lobstersWidget{}
-	case "change-detection":
-		w = &changeDetectionWidget{}
-	case "repository":
-		w = &repositoryWidget{}
-	case "search":
-		w = &searchWidget{}
-	case "extension":
-		w = &extensionWidget{}
-	case "group":
-		w = &groupWidget{}
-	case "dns-stats":
-		w = &dnsStatsWidget{}
-	case "split-column":
-		w = &splitColumnWidget{}
-	case "custom-api":
-		w = &customAPIWidget{}
-	case "docker-containers":
-		w = &dockerContainersWidget{}
-	case "server-stats":
-		w = &serverStatsWidget{}
-	case "to-do":
-		w = &todoWidget{}
-	default:
+	constructor, ok := widgetConstructors[widgetType]
+	if !ok {
 		return nil, fmt.Errorf("unknown widget type: %s", widgetType)
 	}
 
+	w := constructor()
 	w.setID(widgetIDCounter.Add(1))
 
 	return w, nil
