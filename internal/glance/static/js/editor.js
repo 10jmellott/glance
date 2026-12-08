@@ -3,45 +3,43 @@ import { icon } from "./editor-icons.js";
 const API = pageData.baseURL + "/api/editor";
 const WRITE_HEADERS = { "Content-Type": "application/json", "X-Glance-Editor": "1" };
 
-const WIDGET_TYPES = [
-    ["rss", "RSS", "rss"],
-    ["bookmarks", "Bookmarks", "bookmark"],
-    ["html", "HTML", "code-xml"],
-    ["weather", "Weather", "cloud"],
-    ["clock", "Clock", "clock"],
-    ["monitor", "Monitor", "activity"],
-    ["search", "Search", "search"],
-    ["videos", "Videos", "play"],
-    ["hacker-news", "Hacker News", "flame"],
-    ["lobsters", "Lobsters", "globe"],
-    ["reddit", "Reddit", "radio"],
-    ["markets", "Markets", "trending-up"],
-    ["to-do", "To-do", "list-todo"],
-    ["calendar", "Calendar", "calendar"],
-    ["releases", "Releases", "package"],
-    ["repository", "Repository", "git-branch"],
-    ["server-stats", "Server Stats", "server"],
-    ["docker-containers", "Docker Containers", "container"],
-    ["dns-stats", "DNS Stats", "wifi"],
-    ["change-detection", "Change Detection", "eye"],
-    ["twitch-channels", "Twitch Channels", "tv"],
-    ["twitch-top-games", "Twitch Top Games", "gamepad-2"],
-    ["iframe", "iFrame", "globe"],
-    ["extension", "Extension", "puzzle"],
-    ["custom-api", "Custom API", "code-xml"],
-    ["group", "Group", "layers"],
-    ["split-column", "Split Column", "columns-2"],
-];
-const WIDGET_ICONS = Object.fromEntries(WIDGET_TYPES.map(([type, , iconName]) => [type, iconName]));
-const WIDGET_LABELS = Object.fromEntries(WIDGET_TYPES.map(([type, label]) => [type, label]));
-WIDGET_ICONS["calendar-legacy"] = "calendar";
-
-// Fields every widget has, shown first under "General"
-const SHARED_FIELDS = ["title", "title-url", "hide-header", "css-class", "cache"];
-// Fields whose suggested values aren't the only valid ones
-const OPEN_OPTION_FIELDS = new Set(["search-engine", "target"]);
-const SECTION_LABELS = { server: "Server", theme: "Theme", branding: "Branding", document: "Document", auth: "Authentication", editor: "Editor" };
-const SECTION_ORDER = ["server", "theme", "branding", "document", "auth", "editor"];
+// Display labels and icons only. Which widget types exist, and every field
+// they have, comes from Glance itself through /api/editor/schema; types not
+// listed here still work and fall back to their type name and a generic icon.
+const WIDGET_DISPLAY = {
+    "rss": ["RSS", "rss"],
+    "bookmarks": ["Bookmarks", "bookmark"],
+    "html": ["HTML", "code-xml"],
+    "weather": ["Weather", "cloud"],
+    "clock": ["Clock", "clock"],
+    "monitor": ["Monitor", "activity"],
+    "search": ["Search", "search"],
+    "videos": ["Videos", "play"],
+    "hacker-news": ["Hacker News", "flame"],
+    "lobsters": ["Lobsters", "globe"],
+    "reddit": ["Reddit", "radio"],
+    "markets": ["Markets", "trending-up"],
+    "to-do": ["To-do", "list-todo"],
+    "calendar": ["Calendar", "calendar"],
+    "releases": ["Releases", "package"],
+    "repository": ["Repository", "git-branch"],
+    "server-stats": ["Server Stats", "server"],
+    "docker-containers": ["Docker Containers", "container"],
+    "dns-stats": ["DNS Stats", "wifi"],
+    "change-detection": ["Change Detection", "eye"],
+    "twitch-channels": ["Twitch Channels", "tv"],
+    "twitch-top-games": ["Twitch Top Games", "gamepad-2"],
+    "iframe": ["iFrame", "globe"],
+    "extension": ["Extension", "puzzle"],
+    "custom-api": ["Custom API", "code-xml"],
+    "group": ["Group", "layers"],
+    "split-column": ["Split Column", "columns-2"],
+    "calendar-legacy": ["Calendar (legacy)", "calendar"],
+};
+const WIDGET_ORDER = Object.keys(WIDGET_DISPLAY);
+const widgetLabel = type => WIDGET_DISPLAY[type]?.[0] ?? humanize(type || "widget");
+const widgetIcon = type => WIDGET_DISPLAY[type]?.[1] ?? "puzzle";
+const SECTION_LABELS = { auth: "Authentication" };
 const FIELD_HINTS = {
     "background-color": "HSL, e.g. 240 8 9",
     "primary-color": "HSL, e.g. 43 50 70",
@@ -49,6 +47,7 @@ const FIELD_HINTS = {
     "negative-color": "HSL",
     "cache": "e.g. 30m, 1h, 6h",
     "secret-key": "Generate with: glance secret:make",
+    "users": "Prefer password-hash, generated with: glance password:hash",
 };
 
 const state = {
@@ -603,7 +602,7 @@ function renderWidgetCard(widget, siblings, listPath, index, neighbours = {}) {
         onKeydown: e => { if (e.key === "Enter" && e.target === card) select(widget); },
     },
         h("div", { class: "widget-card__header" },
-            h("span", { class: "widget-card__icon", icon: WIDGET_ICONS[widget.type] ?? "globe" }),
+            h("span", { class: "widget-card__icon", icon: widgetIcon(widget.type) }),
             h("span", { class: "type-chip", text: widget.type || "unknown" }),
             title ? h("span", { class: "widget-card__title", text: String(title) }) : null,
         ),
@@ -640,6 +639,16 @@ function openModal(panel) {
     return close;
 }
 
+// Widget types from Glance's registry, in the old editor's order, with any
+// type it didn't know about after them
+function pickerTypes(exclude) {
+    const rank = type => (WIDGET_ORDER.includes(type) ? WIDGET_ORDER.indexOf(type) : WIDGET_ORDER.length);
+    return (state.schema?.widgets ?? [])
+        .map(w => w.type)
+        .filter(type => !exclude.includes(type))
+        .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
 function openWidgetPicker(listPath, { exclude = [] } = {}) {
     let close;
     const panel = h("div", { class: "modal-panel", role: "dialog", "aria-modal": "true", "aria-label": "Add widget" },
@@ -647,7 +656,7 @@ function openWidgetPicker(listPath, { exclude = [] } = {}) {
             h("span", { class: "modal-panel__title", text: "Add Widget" }),
             iconButton("x", "Close", () => close(), { size: 16 }),
         ),
-        h("div", { class: "picker-grid" }, WIDGET_TYPES.filter(([type]) => !exclude.includes(type)).map(([type, label, iconName]) =>
+        h("div", { class: "picker-grid" }, pickerTypes(exclude).map(type =>
             h("button", {
                 type: "button", class: "picker-item",
                 onClick: () => {
@@ -658,7 +667,7 @@ function openWidgetPicker(listPath, { exclude = [] } = {}) {
                         after: () => (state.selected = JSON.stringify([...listPath, newIndex])),
                     });
                 },
-            }, h("span", { icon: iconName, iconSize: 16 }), h("span", { text: label })),
+            }, h("span", { icon: widgetIcon(type), iconSize: 16 }), h("span", { text: widgetLabel(type) })),
         )),
     );
     close = openModal(panel);
@@ -728,7 +737,7 @@ function renderSettings() {
     if (widget) {
         const schema = state.schema?.widgets.find(w => w.type === widget.type);
         const header = h("div", { class: "settings-panel__header" },
-            h("span", { class: "settings-panel__title", text: widget.values?.title ? String(widget.values.title) : (WIDGET_LABELS[widget.type] ?? humanize(widget.type || "widget")) }),
+            h("span", { class: "settings-panel__title", text: widget.values?.title ? String(widget.values.title) : widgetLabel(widget.type) }),
             h("span", { class: "type-chip", text: widget.type }),
             iconButton("x", "Back to config (Esc)", () => select(null), { size: 14 }),
         );
@@ -737,13 +746,13 @@ function renderSettings() {
         if (!schema) {
             body.append(h("p", { class: "panel-hint", text: `There's no form for widget type "${widget.type}". Use Edit YAML instead.` }));
         } else {
-            const shared = schema.fields.filter(f => SHARED_FIELDS.includes(f.key));
-            const own = schema.fields.filter(f => !SHARED_FIELDS.includes(f.key) && f.kind !== "widgets");
+            const shared = schema.fields.filter(f => f.shared);
+            const own = schema.fields.filter(f => !f.shared && f.kind !== "widgets");
             const isComplex = f => ["list", "object", "yaml"].includes(f.kind);
 
             body.append(section("General", shared.map(f => fieldControl(f, widget))));
             const simple = own.filter(f => !isComplex(f));
-            if (simple.length) body.append(section(WIDGET_LABELS[widget.type] ?? humanize(widget.type), simple.map(f => fieldControl(f, widget))));
+            if (simple.length) body.append(section(widgetLabel(widget.type), simple.map(f => fieldControl(f, widget))));
             for (const field of own.filter(isComplex)) body.append(section(humanize(field.key), [fieldControl(field, widget, { bare: true })]));
 
             const known = new Set(schema.fields.map(f => f.key).concat(["type", "widgets"]));
@@ -769,13 +778,13 @@ function renderSettings() {
     }
 
     if (state.model?.kind === "config" && state.schema) {
-        for (const key of SECTION_ORDER) {
+        for (const key of state.schema.sectionOrder ?? []) {
             const target = state.model.sections?.[key];
             const fields = state.schema.sections[key];
             if (!target || !fields) continue;
-            const controls = fields.map(f => key === "auth" && f.key === "users" ? usersControl(target) : fieldControl(f, target));
+            const controls = fields.map(f => fieldControl(f, target));
             if (key === "editor") controls.unshift(h("p", { class: "panel-hint", text: "Turning the editor off takes effect after saving, and only editing the file directly turns it back on." }));
-            body.append(section(SECTION_LABELS[key], controls));
+            body.append(section(SECTION_LABELS[key] ?? humanize(key), controls));
         }
         body.append(variablesSection());
     }
@@ -842,6 +851,10 @@ function buildInput(field, value, yamlText, onChange) {
         return objectListInput(id, field, value ?? [], onChange);
     }
 
+    if (field.kind === "map" && (value === undefined || value === null || (typeof value === "object" && !Array.isArray(value)))) {
+        return mapInput(id, field, value, onChange);
+    }
+
     if (field.kind === "object" && (value === undefined || value === null || (typeof value === "object" && !Array.isArray(value)))) {
         const current = { ...(value ?? {}) };
         const rows = field.fields.map(sub => formRow(sub, buildInput(sub, current[sub.key], null, next => {
@@ -851,7 +864,7 @@ function buildInput(field, value, yamlText, onChange) {
         return { element: h("div", { class: "item-card", id }, rows), id };
     }
 
-    if (!isScalar(value) || ["yaml", "list", "object", "strings"].includes(field.kind)) {
+    if (!isScalar(value) || ["yaml", "list", "object", "strings", "map"].includes(field.kind)) {
         const area = h("textarea", { class: "app-textarea app-textarea--code", id, spellcheck: "false", placeholder: "YAML" });
         // JSON is valid YAML and keeps a string like "true" from becoming a bool
         area.value = yamlText ?? (value === undefined || value === null ? "" : typeof value === "string" ? JSON.stringify(value) : String(value));
@@ -862,7 +875,7 @@ function buildInput(field, value, yamlText, onChange) {
 
     const stringValue = value === undefined || value === null ? "" : String(value);
 
-    if (field.options?.length && !OPEN_OPTION_FIELDS.has(field.key) && (stringValue === "" || field.options.includes(stringValue))) {
+    if (field.options?.length && !field.openOptions && (stringValue === "" || field.options.includes(stringValue))) {
         const selectEl = h("select", { class: "app-select", id },
             h("option", { value: "", text: "Default" }),
             field.options.map(o => h("option", { value: o, text: o, selected: o === stringValue })),
@@ -981,65 +994,80 @@ function objectListInput(id, field, items, onChange) {
     return { element: container, id };
 }
 
-function usersControl(target) {
-    const users = target.values?.users && typeof target.values.users === "object" ? target.values.users : {};
-    const rows = Object.entries(users).map(([name, user]) => ({ name, ...(user ?? {}) }));
-    const container = h("div", { class: "item-list" });
+// A mapping of names to objects, e.g. auth.users, with one row per name and
+// a control for each field Glance declares on the value
+function mapInput(id, field, value, onChange) {
+    const rows = Object.entries(value ?? {}).map(([name, item]) => ({ name, values: { ...(item ?? {}) } }));
+    const container = h("div", { class: "item-list", id });
+    const noun = singular(field.key);
 
     const emit = () => {
-        // null prototype, so a user named __proto__ is kept as a key
+        // null prototype, so a name like __proto__ is kept as a key
         const out = Object.create(null);
         const seen = new Set();
         for (const row of rows) {
             const name = row.name.trim();
             if (!name) continue;
             if (seen.has(name)) {
-                toast("error", `There's already a user named "${name}". Usernames must be unique.`);
+                toast("error", `There's already a ${noun} named "${name}". Names must be unique.`);
                 return;
             }
             seen.add(name);
-            const { name: _, ...rest } = row;
-            const fields = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== ""));
-            out[name] = orderLike(fields, [{ key: "password" }, { key: "password-hash" }, { key: "admin" }]);
+            const fields = Object.fromEntries(Object.entries(row.values).filter(([, v]) => v !== undefined && v !== ""));
+            out[name] = orderLike(fields, field.fields);
         }
-        setKey(target, "users", Object.keys(out).length ? out : undefined);
+        onChange(Object.keys(out).length ? out : undefined);
+    };
+
+    const rowControl = (row, sub) => {
+        const current = row.values[sub.key];
+        if (sub.kind === "bool" && (current === undefined || typeof current === "boolean")) {
+            return h("button", {
+                type: "button", class: "chip-toggle", "aria-pressed": String(current === true), text: humanize(sub.key),
+                onClick: () => { row.values[sub.key] = current ? undefined : true; render(); emit(); },
+            });
+        }
+        if (["string", "number", "duration", "color"].includes(sub.kind) && (current === undefined || current === null || typeof current !== "object")) {
+            const secret = /password/.test(sub.key) && !/hash/.test(sub.key);
+            const input = h("input", {
+                class: "app-input", type: secret ? "password" : "text", placeholder: sub.key,
+                value: current === undefined || current === null ? "" : String(current), "aria-label": humanize(sub.key),
+                autocomplete: secret ? "new-password" : "off",
+            });
+            input.addEventListener("change", () => { row.values[sub.key] = readScalar(sub, input.value); emit(); });
+            return input;
+        }
+        return null;
     };
 
     const render = () => {
         container.replaceChildren(
-            h("span", { class: "form-row__label", text: "Users" }),
             ...rows.map((row, i) => {
-                const hashed = "password-hash" in row;
-                const name = h("input", { class: "app-input user-row__name", value: row.name, placeholder: "username", "aria-label": "Username" });
+                const name = h("input", { class: "app-input user-row__name", value: row.name, placeholder: "name", "aria-label": `${humanize(noun)} name` });
                 name.addEventListener("change", () => { row.name = name.value; emit(); });
-                const password = h("input", {
-                    class: "app-input", type: hashed ? "text" : "password", placeholder: hashed ? "password-hash" : "password",
-                    value: String((hashed ? row["password-hash"] : row.password) ?? ""), "aria-label": hashed ? "Password hash" : "Password", autocomplete: "new-password",
-                });
-                password.addEventListener("change", () => { row[hashed ? "password-hash" : "password"] = password.value; emit(); });
-                return h("div", { class: "user-row" },
-                    name,
-                    password,
-                    h("button", {
-                        type: "button", class: "chip-toggle", "aria-pressed": String(row.admin === true), title: "Admins can use the editor", text: "Admin",
-                        onClick: () => { row.admin = row.admin ? undefined : true; render(); emit(); },
-                    }),
-                    iconButton("trash-2", "Remove user", () => {
-                        if (!confirm(`Remove the user "${row.name}"?`)) return;
-                        rows.splice(i, 1);
-                        render();
-                        emit();
-                    }, { cls: "icon-btn action-btn--delete" }),
+                const simple = field.fields.map(sub => rowControl(row, sub));
+                const complex = field.fields.filter((sub, j) => !simple[j]);
+                return h("div", { class: "item-card" },
+                    h("div", { class: "user-row" },
+                        name,
+                        ...simple.filter(Boolean),
+                        iconButton("trash-2", `Remove ${noun}`, () => {
+                            if (!confirm(`Remove "${row.name}"?`)) return;
+                            rows.splice(i, 1);
+                            render();
+                            emit();
+                        }, { cls: "icon-btn action-btn--delete" }),
+                    ),
+                    ...complex.map(sub => formRow(sub, buildInput(sub, row.values[sub.key], null, next => { row.values[sub.key] = next; emit(); }))),
                 );
             }),
-            h("p", { class: "form-row__hint" }, "Prefer storing hashes, generated with ", h("code", { text: "glance password:hash" }), "."),
-            h("button", { type: "button", class: "add-row", onClick: () => { rows.push({ name: "", password: "" }); render(); } },
-                h("span", { icon: "plus", iconSize: 13 }), "Add user"),
+            h("button", { type: "button", class: "add-row", onClick: () => { rows.push({ name: "", values: {} }); render(); } },
+                h("span", { icon: "plus", iconSize: 13 }), `Add ${noun}`),
         );
     };
 
     render();
-    return container;
+    return { element: container, id };
 }
 
 function variablesSection() {

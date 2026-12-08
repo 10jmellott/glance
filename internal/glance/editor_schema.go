@@ -13,16 +13,23 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Every widget type the editor offers. newWidget is the source of truth for
-// what's valid, this list only drives the schema; a test checks they agree.
-var editorWidgetTypes = []string{
-	"bookmarks", "calendar", "calendar-legacy", "change-detection", "clock",
-	"custom-api", "dns-stats", "docker-containers", "extension", "group",
-	"hacker-news", "html", "iframe", "lobsters", "markets", "monitor",
-	"reddit", "releases", "repository", "rss", "search", "server-stats",
-	"split-column", "to-do", "twitch-channels", "twitch-top-games", "videos",
-	"weather",
-}
+// Every widget type the editor offers, read from the same registry newWidget uses
+var editorWidgetTypes = sortedMapKeys(widgetConstructors)
+
+// Top-level config sections the editor has forms for: every mapping in the
+// config struct, in the order it declares them
+var editorSectionKeys = func() []string {
+	keys := []string{}
+	configType := reflect.TypeFor[config]()
+	for i := range configType.NumField() {
+		field := configType.Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		if name != "" && name != "-" && derefType(field.Type).Kind() == reflect.Struct {
+			keys = append(keys, name)
+		}
+	}
+	return keys
+}()
 
 // Field kinds understood by the editor's form renderer
 const (
@@ -35,6 +42,7 @@ const (
 	editorFieldStrings  = "strings" // list of strings
 	editorFieldList     = "list"    // list of objects described by Fields
 	editorFieldObject   = "object"  // object described by Fields
+	editorFieldMap      = "map"     // map of names to objects described by Fields
 	editorFieldWidgets  = "widgets" // nested widgets, edited separately
 	editorFieldYAML     = "yaml"    // anything else, edited as a YAML snippet
 )
@@ -44,6 +52,10 @@ type editorField struct {
 	Kind    string        `json:"kind"`
 	Fields  []editorField `json:"fields,omitempty"`
 	Options []string      `json:"options,omitempty"`
+	// Options are suggestions and any other value is accepted too
+	OpenOptions bool `json:"openOptions,omitempty"`
+	// Declared on widgetBase, so every widget has it
+	Shared bool `json:"shared,omitempty"`
 }
 
 type editorWidgetSchema struct {
@@ -76,6 +88,9 @@ var editorFieldOptions = map[string][]string{
 	"page.desktop-navigation-width": {"default", "wide", "slim"},
 }
 
+// Fields whose options are only suggestions, e.g. a search engine can also be a URL
+var editorOpenOptionFields = []string{"search.search-engine", "search.target", "bookmarks.groups.target"}
+
 var editorTextFields = []string{"*.template", "html.source", "custom-api.template"}
 
 var (
@@ -84,21 +99,24 @@ var (
 	hslColorFieldType   = reflect.TypeFor[hslColorField]()
 	templateHTMLType    = reflect.TypeFor[template.HTML]()
 	widgetsType         = reflect.TypeFor[widgets]()
+	widgetBaseType      = reflect.TypeFor[widgetBase]()
 	yamlUnmarshalerType = reflect.TypeFor[yaml.Unmarshaler]()
 )
 
 var editorSchemaOnce = sync.OnceValue(buildEditorSchema)
 
 type editorSchema struct {
-	Widgets  []editorWidgetSchema     `json:"widgets"`
-	Page     []editorField            `json:"page"`
-	Sections map[string][]editorField `json:"sections"`
+	Widgets      []editorWidgetSchema     `json:"widgets"`
+	Page         []editorField            `json:"page"`
+	Sections     map[string][]editorField `json:"sections"`
+	SectionOrder []string                 `json:"sectionOrder"`
 }
 
 var editorFullSchemaOnce = sync.OnceValue(func() editorSchema {
 	schema := editorSchema{
-		Widgets:  editorSchemaOnce(),
-		Sections: map[string][]editorField{},
+		Widgets:      editorSchemaOnce(),
+		Sections:     map[string][]editorField{},
+		SectionOrder: editorSectionKeys,
 	}
 
 	for _, field := range editorFieldsOf(reflect.TypeFor[page](), "page", "") {
@@ -151,7 +169,13 @@ func editorFieldsOf(t reflect.Type, widgetType, prefix string) []editorField {
 		}
 
 		if strings.Contains(opts, "inline") {
-			fields = append(fields, editorFieldsOf(derefType(sf.Type), widgetType, prefix)...)
+			inlined := editorFieldsOf(derefType(sf.Type), widgetType, prefix)
+			if derefType(sf.Type) == widgetBaseType {
+				for i := range inlined {
+					inlined[i].Shared = true
+				}
+			}
+			fields = append(fields, inlined...)
 			continue
 		}
 
@@ -178,6 +202,7 @@ func editorFieldsOf(t reflect.Type, widgetType, prefix string) []editorField {
 
 func editorFieldFor(t reflect.Type, key, widgetType, path string) editorField {
 	field := editorField{Key: key, Options: lookupEditorOptions(widgetType, path)}
+	field.OpenOptions = len(field.Options) > 0 && lookupEditorPath(editorOpenOptionFields, widgetType, path)
 	t = derefType(t)
 
 	switch {
@@ -199,7 +224,7 @@ func editorFieldFor(t reflect.Type, key, widgetType, path string) editorField {
 		}
 	case t.Kind() == reflect.String:
 		field.Kind = editorFieldString
-		if lookupEditorText(widgetType, path) {
+		if lookupEditorPath(editorTextFields, widgetType, path) {
 			field.Kind = editorFieldText
 		}
 	case t.Kind() == reflect.Bool:
@@ -217,6 +242,9 @@ func editorFieldFor(t reflect.Type, key, widgetType, path string) editorField {
 		default:
 			field.Kind = editorFieldYAML
 		}
+	case t.Kind() == reflect.Map && t.Key().Kind() == reflect.String && derefType(t.Elem()).Kind() == reflect.Struct && !implementsYAMLUnmarshaler(derefType(t.Elem())):
+		field.Kind = editorFieldMap
+		field.Fields = editorFieldsOf(derefType(t.Elem()), widgetType, path)
 	case t.Kind() == reflect.Struct:
 		field.Kind = editorFieldObject
 		field.Fields = editorFieldsOf(t, widgetType, path)
@@ -234,8 +262,8 @@ func lookupEditorOptions(widgetType, path string) []string {
 	return editorFieldOptions["*."+path]
 }
 
-func lookupEditorText(widgetType, path string) bool {
-	return slices.Contains(editorTextFields, widgetType+"."+path) || slices.Contains(editorTextFields, "*."+path)
+func lookupEditorPath(paths []string, widgetType, path string) bool {
+	return slices.Contains(paths, widgetType+"."+path) || slices.Contains(paths, "*."+path)
 }
 
 func implementsYAMLUnmarshaler(t reflect.Type) bool {
