@@ -1009,3 +1009,11 @@ input, select, textarea {
     .sidebar { width: 220px; }
     .settings-panel { width: 300px; }
 }
+
+/* Locked while saving and reloading */
+.is-busy #sidebar,
+.is-busy #canvas,
+.is-busy #settings {
+    pointer-events: none;
+    opacity: 0.6;
+}

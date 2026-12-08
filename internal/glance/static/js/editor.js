@@ -62,7 +62,8 @@ const state = {
     pageIndex: 0,
     selected: null,   // JSON of the selected widget's path
     queue: Promise.resolve(),
-    busy: false,
+    busy: false,      // saving or reloading: edits are locked
+    loading: 0,       // bumped on each file open, so stale model responses are dropped
 };
 
 const $ = id => document.getElementById(id);
@@ -187,6 +188,10 @@ function renderChrome() {
     revertButton.hidden = dirty.length === 0;
     saveButton.disabled = state.busy || dirty.length === 0;
     validateButton.disabled = state.busy;
+    revertButton.disabled = state.busy;
+    yamlButton.disabled = state.busy || !state.model && !state.modelError;
+    fileSelect.disabled = state.busy;
+    document.body.classList.toggle("is-busy", state.busy);
 
     fileSelect.hidden = state.files.length < 2;
     fileSelect.replaceChildren(...state.files.map(f => {
@@ -212,20 +217,36 @@ async function loadFiles({ keepActive = false } = {}) {
     state.edits.clear();
 
     const keep = keepActive && state.files.some(f => f.path === previous && f.editable);
-    await openFile(keep ? previous : state.files.find(f => f.main)?.path, { keepSelection: keep });
+    await openFile(keep ? previous : state.files.find(f => f.main)?.path, { keepSelection: keep, force: true });
 }
 
-async function openFile(path, { keepSelection = false } = {}) {
+function contentsOf(path) {
     const file = state.files.find(f => f.path === path);
-    if (!file || !file.editable) return;
+    if (!file) return null;
+    return state.edits.has(path) ? state.edits.get(path) : file.contents;
+}
+
+async function openFile(path, { keepSelection = false, force = false } = {}) {
+    const file = state.files.find(f => f.path === path);
+    if (!file || !file.editable || (state.busy && !force)) return;
 
     if (!keepSelection) {
         state.pageIndex = 0;
         state.selected = null;
     }
+    // clear the old model right away so nothing can be edited against it
+    // while the new one loads
     state.active = path;
+    state.model = null;
+    state.modelError = null;
+    const token = ++state.loading;
+    renderAll();
 
-    const result = await api("POST", "/model", { contents: currentContents() });
+    // wait for edits queued on the previous file before reading this one
+    await state.queue;
+    if (token !== state.loading) return;
+    const result = await api("POST", "/model", { contents: contentsOf(path) });
+    if (token !== state.loading || state.active !== path) return;
     state.model = result.ok ? result.body.model : null;
     state.modelError = result.ok ? null : describeError(result.body);
     renderAll();
@@ -244,15 +265,31 @@ function openInclude(includePath) {
 // Runs edit operations on the active file one at a time, each against the
 // result of the previous one
 function apply(ops, { rerenderSettings = true, after } = {}) {
+    if (state.busy || !state.model) {
+        toast("info", state.busy ? "Wait for the save to finish before editing." : "Wait for the file to load before editing.");
+        renderAll();
+        return Promise.resolve(false);
+    }
+
+    // bind the edit to the file it was made in, even if another file is
+    // opened before the request runs
+    const path = state.active;
+    const token = state.loading;
     state.queue = state.queue.then(async () => {
-        const result = await api("POST", "/apply", { contents: currentContents(), ops });
+        const contents = contentsOf(path);
+        if (contents === null) return false;
+        const result = await api("POST", "/apply", { contents, ops });
         if (!result.ok) {
             toast("error", describeError(result.body));
-            renderAll();
+            if (state.active === path) renderAll();
             return false;
         }
 
-        state.edits.set(state.active, result.body.contents);
+        state.edits.set(path, result.body.contents);
+        if (state.active !== path || token !== state.loading) {
+            renderChrome();
+            return true;
+        }
         state.model = result.body.model;
         state.modelError = null;
         if (after) after();
@@ -572,7 +609,10 @@ function renderWidgetCard(widget, siblings, listPath, index, neighbours = {}) {
         ),
         widget.childrenPath ? h("div", { class: "widget-card__children", onClick: e => e.stopPropagation() },
             (widget.children ?? []).map((child, i) => renderWidgetCard(child, widget.children, widget.childrenPath, i)),
-            h("button", { type: "button", class: "add-widget-btn add-widget-btn--small", onClick: () => openWidgetPicker(widget.childrenPath) },
+            h("button", { type: "button", class: "add-widget-btn add-widget-btn--small", onClick: () => openWidgetPicker(widget.childrenPath, {
+                // Glance rejects groups and split columns inside a group
+                exclude: widget.type === "group" ? ["group", "split-column"] : [],
+            }) },
                 h("span", { icon: "plus", iconSize: 12 }), "Add widget"),
         ) : null,
         actions,
@@ -600,14 +640,14 @@ function openModal(panel) {
     return close;
 }
 
-function openWidgetPicker(listPath) {
+function openWidgetPicker(listPath, { exclude = [] } = {}) {
     let close;
     const panel = h("div", { class: "modal-panel", role: "dialog", "aria-modal": "true", "aria-label": "Add widget" },
         h("div", { class: "modal-panel__header" },
             h("span", { class: "modal-panel__title", text: "Add Widget" }),
             iconButton("x", "Close", () => close(), { size: 16 }),
         ),
-        h("div", { class: "picker-grid" }, WIDGET_TYPES.map(([type, label, iconName]) =>
+        h("div", { class: "picker-grid" }, WIDGET_TYPES.filter(([type]) => !exclude.includes(type)).map(([type, label, iconName]) =>
             h("button", {
                 type: "button", class: "picker-item",
                 onClick: () => {
@@ -637,11 +677,14 @@ function openYamlModal() {
     });
 
     let close;
+    const path = state.active;
     const applyText = async () => {
         close();
-        if (textarea.value === original) return;
-        state.edits.set(state.active, textarea.value);
-        await openFile(state.active, { keepSelection: true });
+        if (textarea.value === original || state.busy) return;
+        await state.queue;
+        state.edits.set(path, textarea.value);
+        if (state.active === path) await openFile(path, { keepSelection: true });
+        else renderChrome();
     };
 
     const copyLabel = h("span", { text: "Copy" });
@@ -810,7 +853,8 @@ function buildInput(field, value, yamlText, onChange) {
 
     if (!isScalar(value) || ["yaml", "list", "object", "strings"].includes(field.kind)) {
         const area = h("textarea", { class: "app-textarea app-textarea--code", id, spellcheck: "false", placeholder: "YAML" });
-        area.value = yamlText ?? (value === undefined || value === null ? "" : String(value));
+        // JSON is valid YAML and keeps a string like "true" from becoming a bool
+        area.value = yamlText ?? (value === undefined || value === null ? "" : typeof value === "string" ? JSON.stringify(value) : String(value));
         area.rows = Math.min(14, Math.max(3, area.value.split("\n").length + 1));
         area.addEventListener("change", () => onChange(area.value.trim() === "" ? undefined : { $yaml: area.value }));
         return { element: area, id };
@@ -943,10 +987,17 @@ function usersControl(target) {
     const container = h("div", { class: "item-list" });
 
     const emit = () => {
-        const out = {};
+        // null prototype, so a user named __proto__ is kept as a key
+        const out = Object.create(null);
+        const seen = new Set();
         for (const row of rows) {
             const name = row.name.trim();
             if (!name) continue;
+            if (seen.has(name)) {
+                toast("error", `There's already a user named "${name}". Usernames must be unique.`);
+                return;
+            }
+            seen.add(name);
             const { name: _, ...rest } = row;
             const fields = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== ""));
             out[name] = orderLike(fields, [{ key: "password" }, { key: "password-hash" }, { key: "admin" }]);
@@ -1047,12 +1098,18 @@ async function waitForReload() {
 }
 
 async function save() {
-    await state.queue;
-    const files = changedFiles();
-    if (!files.length) return;
-
+    if (state.busy) return;
+    // lock edits first, so nothing changes between the snapshot and the reload
     state.busy = true;
     renderChrome();
+    await state.queue;
+    const files = changedFiles();
+    if (!files.length) {
+        state.busy = false;
+        renderChrome();
+        return;
+    }
+
     toast("info", "Saving…", true);
 
     const result = await api("PUT", "/config", { files });
@@ -1071,16 +1128,21 @@ async function save() {
         if (!(await waitForReload())) message = ["error", "Saved, but Glance didn't come back within 15 seconds. Check its logs."];
     }
 
-    state.busy = false;
     state.variables = null;
     await loadFiles({ keepActive: true });
+    state.busy = false;
+    renderAll();
     toast(...message);
 }
 
 async function revert() {
-    if (!confirm("Discard all unsaved changes?")) return;
+    if (state.busy || !confirm("Discard all unsaved changes?")) return;
+    state.busy = true;
+    renderChrome();
     await state.queue;
     await loadFiles({ keepActive: true });
+    state.busy = false;
+    renderAll();
     toast("info", "Changes discarded.");
 }
 
