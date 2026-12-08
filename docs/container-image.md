@@ -16,6 +16,7 @@ Upstream's `release.yaml` (GoReleaser + Docker Hub) is skipped on forks. This fo
 | Push a `v*` tag (e.g. `v0.9.0`) | `v0.9.0`, `0.9`, `latest`, `sha-<short>` |
 | Push a pre-release-style tag (e.g. `v0.9.0-jm.1`) | `v0.9.0-jm.1`, `latest`, `sha-<short>` |
 | Manual run (Actions → *Publish container image (GHCR)* → Run workflow) | Branch name, `sha-<short>` |
+| Pull request to `main` | Builds both arches, **pushes nothing** |
 
 Images are multi-arch: `linux/amd64` and `linux/arm64`. TrueNAS SCALE is amd64.
 
